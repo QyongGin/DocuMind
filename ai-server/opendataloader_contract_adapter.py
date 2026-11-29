@@ -409,16 +409,16 @@ def _table_rows(element: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
             column_index = _zero_based_column_index(cell, fallback=fallback_column_index)
             column_span = _positive_int_from_mapping(cell, _COLUMN_SPAN_KEYS, default=1)
             row_span = _positive_int_from_mapping(cell, _ROW_SPAN_KEYS, default=1)
-            cell_text = _element_text(cell)
+            span_row_texts = _span_row_texts(cell, row_span)
 
             for span_offset in range(column_span):
                 resolved_column_index = column_index + span_offset
-                slots[resolved_column_index] = cell_text
+                slots[resolved_column_index] = span_row_texts[0]
                 for row_offset in range(1, row_span):
                     carry_row_number = row_number + row_offset
                     row_span_carry.setdefault(carry_row_number, {})[
                         resolved_column_index
-                    ] = cell_text
+                    ] = span_row_texts[row_offset]
 
             next_column_index = max(next_column_index, column_index + column_span)
 
@@ -432,6 +432,46 @@ def _table_rows(element: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
             if any(cell_texts):
                 resolved_rows.append(cell_texts)
     return tuple(resolved_rows)
+
+
+def repeated_unit(text: str, times: int) -> str | None:
+    """글이 같은 낱말 덩어리를 정확히 times번(2 이상) 이어 쓴 것이면 그 덩어리를, 아니면 None을 돌려준다.
+
+    낱말은 공백으로 가른다. 「가 나 가 나」는 2번이면 「가 나」, 4번이면 None이다(덩어리 「가」가 4번이 아니므로)."""
+    words = text.split()
+    if times < 2 or not words or len(words) % times:
+        return None
+    unit = words[: len(words) // times]
+    if words != unit * times:
+        return None
+    return " ".join(unit)
+
+
+def _span_row_texts(cell: Mapping[str, Any], row_span: int) -> list[str]:
+    """세로로 합친 칸(row span)이 덮는 행마다 넣을 칸 글(row_span개). 합친 칸이 아니면 칸 글 하나.
+
+    일부 PDF는 합친 칸 아래 행마다 같은 값을 흰 글씨로 숨겨 두고, OpenDataLoader는 글 색을 보지 않고 합친 칸 안의 글을
+    한 문단으로 잇는다(#290). 글 색은 문단 단위라 검은 줄과 흰 줄이 한 문단에 섞이면 색으로 가를 수 없어, 되풀이 횟수가
+    합친 행 수와 맞는지(구조)로 가른다.
+    1. 칸 글 전체가 한 덩어리를 정확히 row span 번 되풀이하면 행마다 그 덩어리를 둔다.
+    2. 머리 칸과 그 아래 합친 칸이 한 칸으로 붙어 나오면 문단이 둘 이상이고 마지막 문단이 덩어리를 n번(2 ≤ n < row span)
+       되풀이한다. 앞 (row span − n)행에는 앞 문단 글을, 뒤 n행에는 덩어리를 둔다.
+    둘 다 아니면(되풀이 수가 row span과 다르거나 우연히 같은 낱말이 이어진 칸) 칸 글을 그대로 모든 행에 둔다."""
+    cell_text = _element_text(cell)
+    if row_span < 2:
+        return [cell_text]
+    unit = repeated_unit(cell_text, row_span)
+    if unit is not None:
+        return [unit] * row_span
+    # _element_text는 문단을 줄바꿈으로 잇는다(문단 안 공백은 한 칸으로 줄어 있음)
+    paragraphs = [text for text in cell_text.split("\n") if text]
+    if len(paragraphs) >= 2:
+        for times in range(row_span - 1, 1, -1):
+            unit = repeated_unit(paragraphs[-1], times)
+            if unit is not None:
+                head = _join_text_parts(paragraphs[:-1])
+                return [head] * (row_span - times) + [unit] * times
+    return [cell_text] * row_span
 
 
 def _render_table_text(rows: Sequence[Sequence[str]]) -> str:

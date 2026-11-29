@@ -41,7 +41,7 @@ from rag_table_fact_selector import (
     build_table_fact_evidence_preview,
     select_table_facts_for_question,
 )
-from opendataloader_contract_adapter import adapt_opendataloader_json_page
+from opendataloader_contract_adapter import adapt_opendataloader_json_page, repeated_unit
 from prompt_dates import (
     DEFAULT_ACADEMIC_YEAR_START_MONTH,
     DEFAULT_SECOND_SEMESTER_START_MONTH,
@@ -382,7 +382,10 @@ def _load_documents(tmp_path: str, filename: str) -> list[Document]:
     if ext == "pdf":
         # opendataloader: 한글 PDF에 최적화, format="markdown"으로 구조 보존
         loader = OpenDataLoaderPDFLoader(file_path=tmp_path, format="markdown")
-        return loader.load()
+        documents = loader.load()
+        for document in documents:
+            document.page_content = _collapse_pdf_markdown_span_repeats(document.page_content)
+        return documents
     if ext in TABLE_GRID_EXTENSIONS:
         # hwp/hwpx/html/docx: 표를 칸 주소·병합 수가 있는 격자로 만든 뒤 마크다운 표로 낸다(format_loaders).
         # DOCX의 Word 헤딩은 mammoth를 거쳐 그대로 ATX(#, ##)가 되어 MarkdownHeaderTextSplitter와 연동된다
@@ -391,6 +394,93 @@ def _load_documents(tmp_path: str, filename: str) -> list[Document]:
     from markitdown import MarkItDown
     markdown = MarkItDown().convert(tmp_path).text_content
     return [Document(page_content=markdown)]
+
+
+def _collapse_pdf_markdown_span_repeats(markdown: str) -> str:
+    """PDF 마크다운 표에서 세로로 합친 칸의 숨은 글 되풀이를 한 번으로 줄인다(#290, JSON 길은 _span_row_texts).
+
+    OpenDataLoader 마크다운은 합친 칸의 글을 첫 행에 두고 아래 행의 같은 열을 비운다. row span이 없으므로 아래 빈 칸 수를
+    합친 행 수의 증거로 쓴다. 구분선 줄(|---|)은 행으로 세지 않는다.
+    1. 칸 글이 덩어리 k번(k ≥ 2)이고 바로 아래 k−1행의 같은 열이 비었으면 덩어리 한 번만 남긴다.
+    2. 「머리글<br><br>덩어리 n번」 칸(머리 칸과 아래 합친 칸이 붙은 칸)은 머리글만 남기고, 아래로 이어진 빈 칸 가운데
+       마지막 n칸의 첫 칸에 덩어리를 둔다. 빈 칸이 n개보다 적으면 건드리지 않는다.
+    """
+    lines = markdown.split("\n")
+    start = 0
+    while start < len(lines):
+        if not lines[start].lstrip().startswith("|"):
+            start += 1
+            continue
+        end = start
+        while end < len(lines) and lines[end].lstrip().startswith("|"):
+            end += 1
+        _collapse_markdown_table_span_repeats(lines, start, end)
+        start = end
+    return "\n".join(lines)
+
+
+def _collapse_markdown_table_span_repeats(lines: list[str], start: int, end: int) -> None:
+    """lines[start:end] 표 한 개에 _collapse_pdf_markdown_span_repeats의 두 규칙을 걸고, 바뀐 줄만 다시 쓴다."""
+    line_cells = {index: _split_markdown_table_line(lines[index]) for index in range(start, end)}
+    row_lines = [index for index in range(start, end) if not _is_markdown_separator_cells(line_cells[index])]
+    rows = [line_cells[index] for index in row_lines]
+    changed: set[int] = set()
+
+    def blank_run_below(row: int, column: int) -> int:
+        count = 0
+        while row + count + 1 < len(rows):
+            below = rows[row + count + 1]
+            if column >= len(below) or below[column].strip():
+                break
+            count += 1
+        return count
+
+    for row, cells in enumerate(rows):
+        for column, cell in enumerate(cells):
+            if not cell.strip():
+                continue
+            head, separator, tail = cell.rpartition("<br><br>")
+            if separator and head.strip():
+                blanks = blank_run_below(row, column)
+                for times in range(min(len(tail.split()), blanks), 1, -1):
+                    unit = repeated_unit(tail, times)
+                    if unit is None:
+                        continue
+                    cells[column] = head
+                    rows[row + 1 + blanks - times][column] = unit
+                    changed.update({row, row + 1 + blanks - times})
+                    break
+                continue
+            blanks = blank_run_below(row, column)
+            if not blanks:
+                continue
+            # 가장 잘게 나눈 덩어리의 되풀이 수 k를 보고, 아래 빈 칸이 k−1개보다 적으면 건드리지 않는다
+            for times in range(len(cell.split()), 1, -1):
+                unit = repeated_unit(cell, times)
+                if unit is None:
+                    continue
+                if blanks >= times - 1:
+                    cells[column] = unit
+                    changed.add(row)
+                break
+    for row in changed:
+        index = row_lines[row]
+        indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+        lines[index] = indent + "|" + "|".join(rows[row]) + "|"
+
+
+def _split_markdown_table_line(line: str) -> list[str]:
+    """「|가|나| |」 → ["가", "나", " "]. 칸 안 공백은 그대로 둔다(바뀌지 않은 칸을 다시 쓸 때 원래 모양을 지키려고)."""
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|"):
+        body = body[:-1]
+    return body.split("|")
+
+
+def _is_markdown_separator_cells(cells: list[str]) -> bool:
+    return all(cell.strip() and set(cell.strip()) <= set("-:") for cell in cells)
 
 
 def _load_opendataloader_json_documents(tmp_path: str, filename: str) -> list[Document]:
