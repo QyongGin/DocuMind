@@ -1,16 +1,34 @@
 # 학습 도구 (tools/train)
 
-A.X 4.0 Light를 학습 서버(AWS g5.xlarge, A10G 24GB)에서 QLoRA로 학습하고, 데스크탑 Ollama에 올려 개발셋으로 전후를 비교하기까지 쓰는 스크립트다. 결정은 ADR-0033(학습은 반드시, 쓸지는 비교로)·ADR-0035(채택 규칙)·ADR-0010(AWS에 올리는 범위), 계획과 설정 근거는 `docs/rag/m2/1회차-학습-계획-20261103.md`.
+답변 모델(A.X 4.0 Light, Gemma 4 12B)을 학습 서버(AWS g5.xlarge, A10G 24GB)에서 QLoRA로 학습하고, 데스크탑 Ollama에 올려 개발셋으로 전후를 비교하기까지 쓰는 스크립트다. 결정은 ADR-0033(학습은 반드시, 쓸지는 비교로)·ADR-0035(채택 규칙)·ADR-0010(AWS에 올리는 범위), 계획과 설정 근거는 `docs/rag/m2/1회차-학습-계획-20261103.md`.
 
 | 파일 | 하는 일 |
 |---|---|
+| `model_recipe.py` | 모델마다 다른 학습 설정(끝 토큰, LoRA 대상 층, 학습 틀, 합치는 방법)을 `deploy/models/<모델>/recipe.env`에서 읽는다(0절) |
 | `data.py` | 학습 예시를 대화형 프롬프트·답 형식으로 바꾸고, 종류 비율대로 검증 몫을 고른다(같은 문서 묶음은 갈라지지 않게) |
 | `official_tokenizer.py` | 토크나이저를 원본의 공식 `tokenizer.json` 규칙 그대로 부르고(`TokenizersBackend`), 채팅 틀과 숫자가 든 글을 자르는 규칙, 저장할 파일이 공식 파일과 같은지 확인한다(이슈 #280) |
+| `check_lengths.py` | 학습 파일의 길이를 그 모델의 토크나이저와 학습 틀로 세어, 학습 최대 길이와 서빙 문맥을 넘는 예시를 알려 준다(가중치 없이 맥북에서도 된다) |
+| `reshard_weights.py` | 파일 하나짜리 원본 가중치를 4GB 조각으로 나눈다(RAM보다 큰 파일은 학습 서버에서 열리지 않는다) |
 | `train_qlora.py` | 4비트 원본 + LoRA 어댑터로 답 부분만 학습한다. 위 확인과 예시가 최대 길이 안인지를 먼저 본다 |
 | `train_dpo.py` | 4회차: 3회차 어댑터를 이어 선호 쌍으로 학습한다(DPO + 선호 답 가능도). 같은 확인을 먼저 한다(7절) |
-| `merge_adapter.py` | 어댑터를 bf16 원본에 합쳐 Hugging Face 폴더로 저장한다(GPU에서) |
+| `merge_adapter.py` | 어댑터를 bf16 원본에 합쳐 Hugging Face 폴더로 저장한다(GPU에서, 또는 텐서 하나씩) |
 | `../../deploy/models/convert.sh` | 합친 폴더를 운영 모델과 같은 도구(llama.cpp b11312)로 4비트 GGUF로 바꾼다(`SOURCE_DIR`) |
 | `../../deploy/models/import.sh` | 데스크탑 Ollama에 등록하고 채팅 틀을 확인한다 |
+
+## 0. 모델 고르기
+
+`train_qlora.py`, `train_dpo.py`, `merge_adapter.py`, `check_lengths.py`에 `--recipe deploy/models/<모델>`을 준다. 주지 않으면 A.X 4.0 Light다. 코드는 모델 이름으로 갈라지지 않고 `recipe.env`의 값만 본다.
+
+| 값 | A.X 4.0 Light | Gemma 4 12B | 하는 일 |
+|---|---|---|---|
+| `TRAIN_EOS_TOKEN` | `<\|im_end\|>` | `<turn\|>` | 답의 끝 토큰. 서빙의 stop과 같다 |
+| `TRAIN_LORA_TARGETS` | `all-linear` | 글 층 정규식 | 어댑터를 붙일 층. 글이면 이름 전체가 맞는 층만 |
+| `TRAIN_LORA_MODULES` | 없음 | 328 | 붙은 층 수가 다르면 학습하지 않는다 |
+| `TRAIN_MERGE` | `gpu` | `stream` | 합치는 방법. 원본이 GPU와 RAM보다 크면 `stream` |
+| `TRAIN_MODEL_TYPE`, `TRAIN_VOCAB_SIZE` | 없음 | `gemma4_unified`, 262144 | 모델 폴더가 설정의 모델인지 |
+| `TRAIN_CHAT_TEMPLATE`, `TRAIN_OFFICIAL_TEMPLATE_SHA256` | 없음 | 학습 틀, 공식 틀 해시 | 공식 틀이 답이 있을 때 입력을 바꾸는 모델만. 공식 파일을 해시로 고정하고 학습 틀이 서빙 입력과 토큰까지 같은지 본 뒤 쓴다 |
+
+Gemma 4 12B의 공식 틀은 사고를 끄면 답 자리에 빈 사고 칸(`<|channel>thought`, `<channel|>`)을 넣지만 답이 있는 글에서는 뺀다. TRL은 두 글이 갈라지는 곳부터 답으로 보므로 공식 틀로 학습하면 빈 칸 없이 학습하고 빈 칸을 넣어 서빙하게 된다. `deploy/models/gemma4-12b/train_chat_template.jinja`는 빈 칸을 프롬프트에 두고 답과 끝 토큰만 잇는다.
 
 ## 1. 학습 서버 준비(한 번)
 
@@ -163,7 +181,28 @@ MODEL_VOLUME=$HOME/model_work SOURCE_DIR=$HOME/merged/ax40light-r4 deploy/models
 
 데스크탑 등록(5절)과 전후 비교(6절)는 이름만 `ax40light-r4`로 바꿔 같은 절차로 한다. 새 평가 데이터 260문항도 같은 날 학습 전 모델과 짝 비교한다.
 
-## 8. 정리
+## 8. Gemma 4 12B
+
+원본은 `google/gemma-4-12B-it`(Apache 2.0, 로그인 필요 없음)이고 파일 하나가 23.9GB다. RAM 16GB에서는 열리지 않아 먼저 조각으로 나눈다.
+
+```bash
+hf download google/gemma-4-12B-it --revision 43c9d014b231474fa7212dbb48a762566c2b255d --local-dir ~/models/gemma-4-12B-it
+cd ~/DocuMind/tools/train
+python reshard_weights.py --model ~/models/gemma-4-12B-it --out ~/models/gemma-4-12B-it-sharded
+```
+
+길이를 Gemma 토큰으로 다시 세고, 넘는 예시를 정리한 뒤 학습한다. 같은 글이 A.X보다 길다(2026-11-29 학습 파일 1,015개에서 최대 17,567토큰). A10G 24GB의 최대 길이는 15,500토큰, 1,200개 2회는 약 17.5시간으로 본다. 재어 본 값은 `docs/rag/m2/Gemma-4-12B-학습-경로-준비-20261201.md`에 있다.
+
+```bash
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+python check_lengths.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --data <학습 파일> --max-length 15500 --num-ctx 17408
+python train_qlora.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --data <학습 파일> --out ~/runs/<이름> --max-length 15500 --epochs 2 --learning-rate 1e-4 --valid-size 60
+python merge_adapter.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --adapter ~/runs/<이름>/adapter --out <합친 폴더>
+```
+
+변환과 등록은 A.X와 같다. 새 모델 폴더의 `recipe.env`에 `TEMPLATE_DIR=deploy/models/gemma4-12b`, `EXPECTED_PROMPT_TOKENS=14`, `OLLAMA_RUN_FLAGS=--think=false`를 둔다(라이선스 전문은 `TEMPLATE_DIR`의 `LICENSE`를 쓴다). 합친 폴더와 16비트 GGUF가 각각 약 24GB라 디스크 여유를 먼저 본다.
+
+## 9. 정리
 
 학습 서버의 학교 데이터와 결과물을 지우고 인스턴스를 중지한다(콘솔에서).
 

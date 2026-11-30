@@ -44,6 +44,7 @@ if [ -n "$SOURCE_DIR" ]; then
   source_mount=(-v "$(cd "$SOURCE_DIR" && pwd)":/src:ro -e SOURCE=/src)
 fi
 docker run --rm -i -v "$VOLUME":/work ${source_mount[@]+"${source_mount[@]}"} \
+  -v "$(cd "${TEMPLATE_DIR:-$dir}" && pwd)":/recipe:ro \
   -e NAME="$NAME" -e HF_REPO="${HF_REPO:-}" -e HF_REVISION="${HF_REVISION:-}" -e QUANT="$QUANT" \
   --entrypoint bash "$LLAMA_CPP_IMAGE" -s <<'INNER'
 set -euo pipefail
@@ -62,10 +63,40 @@ PY
   src=$out/hf
 fi
 du -sh "$src"
-# 넘겨줄 때 함께 둘 원본 파일(LICENSE에 Qwen 2.5 고지가 들어 있다)과 변환 확인용 설정
-cp "$src/LICENSE" "$src/config.json" "$src/tokenizer_config.json" "$out/"
+# 넘겨줄 때 함께 둘 원본 파일(A.X의 LICENSE에는 Qwen 2.5 고지가 들어 있다)과 변환 확인용 설정.
+# 원본 저장소에 LICENSE 파일이 없는 모델은 기반 모델 폴더(recipe.env 옆)에 라이선스 전문을 둔다
+license=$src/LICENSE
+[ -f "$license" ] || license=/recipe/LICENSE
+cp "$license" "$src/config.json" "$src/tokenizer_config.json" "$out/"
+# 변환 이미지의 Transformers 4.57은 Transformers 5 형식의 tokenizer_config.json을 다르게 읽는다: extra_special_tokens가 목록이면
+# 멈추고, 모델이 따로 둔 특수 토큰 칸(sot_token 등)을 특수 토큰으로 세지 않아 GGUF에서 보통 글자로 잘린다.
+# 그런 원본(목록 형식)만 나머지 파일을 링크한 자리에서 두 값을 4.57 형식(이름 붙은 extra_special_tokens)으로 바꿔 읽힌다
+staged=$(SRC="$src" python3 - <<'PY'
+import json
+import os
+import pathlib
+
+src = pathlib.Path(os.environ["SRC"])
+config = json.loads((src / "tokenizer_config.json").read_text(encoding="utf-8"))
+extra = config.get("extra_special_tokens")
+if isinstance(extra, list):
+    staged = pathlib.Path("/tmp/staged")
+    staged.mkdir()
+    for path in src.iterdir():
+        if path.is_file() and path.name != "tokenizer_config.json":
+            (staged / path.name).symlink_to(path)
+    common = {"bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token"}
+    named = {key: value for key, value in config.items()
+             if key.endswith("_token") and isinstance(value, str) and key not in common}
+    named.update({f"extra_special_{number}_token": token for number, token in enumerate(extra)})
+    config["extra_special_tokens"] = named
+    (staged / "tokenizer_config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    print(staged)
+PY
+)
+[ -z "$staged" ] || echo "특수 토큰 설정을 Transformers 4.57 형식으로 바꿔 읽는다: $staged"
 # 아래 명령들은 표준 입력을 막는다: 이 스크립트 자체가 표준 입력으로 들어오고 있어, 읽으면 뒤 줄을 먹는다
-python3 /app/convert_hf_to_gguf.py "$src" --outtype bf16 --outfile "$out/$NAME-bf16.gguf" < /dev/null
+python3 /app/convert_hf_to_gguf.py "${staged:-$src}" --outtype bf16 --outfile "$out/$NAME-bf16.gguf" < /dev/null
 rm -rf "$out/hf"
 /app/llama-quantize "$out/$NAME-bf16.gguf" "$out/$NAME-$QUANT.gguf" "$QUANT" < /dev/null
 rm -f "$out/$NAME-bf16.gguf"

@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from data import load_pairs, split_examples, to_preference
+from model_recipe import DEFAULT_RECIPE_DIR, load_recipe
 from official_tokenizer import input_ids_of, load_tokenizer
 from train_qlora import sha256_of, tokenizer_record
 
@@ -32,6 +33,7 @@ LOSS_WEIGHTS = [1.0, 1.0]
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, help="원본 모델 폴더(3회차를 학습한 것과 같은 판, skt/A.X-4.0-Light)")
+    parser.add_argument("--recipe", default=str(DEFAULT_RECIPE_DIR), help="모델 설정 폴더(deploy/models/<모델>)")
     parser.add_argument("--adapter", required=True, help="이어 학습할 어댑터 폴더(3회차 train_qlora.py 결과의 adapter)")
     parser.add_argument("--data", required=True, help="선호 쌍 파일(JSONL, trainset pairs 결과)")
     parser.add_argument("--out", required=True, help="결과 폴더")
@@ -89,7 +91,7 @@ def main() -> None:
     if args.limit:
         train = train[:args.limit]
 
-    tokenizer = load_tokenizer(args.model)
+    tokenizer = load_tokenizer(args.model, load_recipe(args.recipe))
     lengths = pair_lengths(tokenizer, train + valid)
     too_long = [pair["id"] for pair, length in zip(train + valid, lengths) if length > args.max_length]
     if too_long:

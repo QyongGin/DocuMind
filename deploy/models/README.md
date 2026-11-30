@@ -57,6 +57,10 @@
 
 - 이 폴더에 모델마다 폴더 하나를 만들고 `recipe.env`(이름·원본·커밋·양자화·기대 해시·기대 입력 토큰 수)와 `Modelfile.tmpl`(Ollama 채팅 틀, GGUF 경로 자리 `__GGUF__`)을 둔다. 스크립트는 모델 이름으로 갈라지지 않는다.
 - 채팅 틀은 원본의 `tokenizer_config.json`에 있는 공식 틀(Jinja)과 같은 글을 만들게 Ollama Go 틀로 옮긴다. GGUF에 든 Jinja 틀을 Ollama가 그대로 쓰지 못하는 경우가 있다(2026-10 커뮤니티 GGUF에서 겪음). 기대 입력 토큰 수는 공식 틀로 "안녕하세요"를 감싼 글의 토큰 수다.
+- 원본 저장소에 LICENSE 파일이 없으면 기반 모델 폴더에 라이선스 전문을 `LICENSE`로 둔다. `convert.sh`가 결과물에 함께 넣는다.
+- 사고 기능이 있는 모델은 Ollama가 기본으로 사고를 켠다. `recipe.env`의 `OLLAMA_RUN_FLAGS=--think=false`로 등록 확인을 운영과 같은 틀로 한다.
+- Gemma 4 12B(`gemma4-12b`)는 Ollama에 든 틀을 쓰고 `RENDERER gemma4-large`를 못 박는다. `RENDERER gemma4`는 등록 이름에 `12b`가 없으면 작은 모델용 틀이 되어 빈 사고 칸이 빠진다(Ollama `server/renderer_resolution.go`).
+- 학습 설정(`TRAIN_`으로 시작하는 값)은 `tools/train/README.md` 0절에 있다.
 - 학습한 모델(계획 7·8단계)은 학습 서버에서 만든 GGUF를 볼륨 `model_work`의 `<NAME>/<NAME>-<QUANT>.gguf`로 옮긴 뒤 `import.sh`만 돌린다. 기반 모델과 같은 채팅 틀을 쓰고, 이전 모델을 남기도록 새 이름으로 등록한다(ADR-0011).
 
 ## 4. 학교에 넘길 때

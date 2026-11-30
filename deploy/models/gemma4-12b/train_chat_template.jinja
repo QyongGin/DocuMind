@@ -1,0 +1,15 @@
+{#- 학습용 틀: 사고를 끈 공식 틀의 답 자리(빈 사고 칸)를 답이 있을 때도 넣고 끝 토큰에서 끝낸다. -#}
+{#- 공식 틀은 답이 있으면 빈 사고 칸을 빼 학습 입력과 서빙 입력이 달라진다. user 한 번, assistant 한 번만 받는다. -#}
+{{- bos_token -}}
+{%- for message in messages -%}
+    {%- if message["role"] == "user" and loop.index0 == 0 -%}
+        {{- "<|turn>user\n" + (message["content"] | trim) + "<turn|>\n" -}}
+    {%- elif message["role"] == "assistant" and loop.index0 == 1 -%}
+        {{- "<|turn>model\n<|channel>thought\n<channel|>" + (message["content"] | trim) + "<turn|>" -}}
+    {%- else -%}
+        {{- raise_exception("학습 예시는 user 한 번, assistant 한 번이어야 한다") -}}
+    {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- "<|turn>model\n<|channel>thought\n<channel|>" -}}
+{%- endif -%}
