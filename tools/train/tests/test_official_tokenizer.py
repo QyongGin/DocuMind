@@ -14,7 +14,6 @@ from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, proce
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from official_tokenizer import (  # noqa: E402
-    EOS_TOKEN,
     RULE_PROBES,
     check_chat_template,
     check_saved_rules,
@@ -22,6 +21,9 @@ from official_tokenizer import (  # noqa: E402
     official_tokenizer,
     rule_differences,
 )
+from model_recipe import load_recipe  # noqa: E402
+
+EOS_TOKEN = load_recipe().eos_token
 
 SPECIAL_TOKENS = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|user|>", "<|assistant|>", "<|system|>"]
 # 원본 틀과 같은 모양: <|im_start|><|역할|>내용<|im_end|>, 답 자리는 <|im_start|><|assistant|>
@@ -141,8 +143,8 @@ def test_load_tokenizer_runs_both_checks_before_returning(model_dir, monkeypatch
     import official_tokenizer
 
     called = []
-    monkeypatch.setattr(official_tokenizer, "check_chat_template", lambda tokenizer, official: called.append("틀"))
-    monkeypatch.setattr(official_tokenizer, "check_saved_rules", lambda tokenizer, official: called.append("저장"))
+    monkeypatch.setattr(official_tokenizer, "check_chat_template", lambda *_: called.append("틀"))
+    monkeypatch.setattr(official_tokenizer, "check_saved_rules", lambda *_: called.append("저장"))
     official_tokenizer.load_tokenizer(model_dir)
 
     assert called == ["틀", "저장"]
