@@ -182,6 +182,10 @@ RERANKER_URL = os.getenv("AI_RERANKER_URL", "").strip().rstrip("/")
 RERANK_CANDIDATES = _env_int("AI_RERANK_CANDIDATES", 20)
 RERANK_DOC_CHARS = _env_int("AI_RERANK_DOC_CHARS", 1200, minimum=100)
 RERANK_TIMEOUT_SECONDS = _env_float("AI_RERANK_TIMEOUT_SECONDS", 10.0, minimum=0.1)
+# 재순위에 넣는 글. 끄면(기본) 청크 글만, 켜면 글 앞에 문서 제목 한 줄을 붙이고, 표가 든 후보는 표 소개 글로도 매겨 높은 점수를 쓴다.
+# 표가 든 청크는 앞부분이 값뿐이라 질문과 겹치는 글이 적고, 소개 글만으로는 칸 값을 볼 수 없어 둘을 함께 쓴다
+RERANK_TITLE_CARD_INPUT_ENABLED = _env_bool("AI_RERANK_TITLE_CARD_INPUT_ENABLED", False)
+RERANK_BATCH_SIZE = 20  # 후보마다 글이 여럿이라 재순위 서버가 한 번에 받는 수(TEI 기본 32)를 넘지 않게 나눠 보낸다
 BM25_INDEX_MAX_ENTRIES = _env_int("BM25_INDEX_MAX_ENTRIES", 50000)
 # Chroma에서 많은 항목을 가져올 때 한 번에 받을 수. Chroma 내부 SQLite는 한 질의의 변수 수에 한도가 있어,
 # 표 사실 45,878개를 한 번에 가져오다 "too many SQL variables"로 실패했다(2026-10-04 서비스 전체 색인).
@@ -320,6 +324,7 @@ _kiwi_lock = Lock()
 _bm25_index_lock = Lock()
 _table_fact_cache_lock = Lock()
 _table_card_index_lock = Lock()
+_rerank_card_cache_lock = Lock()
 # 임베딩 요청을 한 줄로 세워, 질문 임베딩 직전에 Ollama가 마지막으로 계산한 글을 알 수 있게 한다(_embed_query).
 _embedding_lock = Lock()
 _last_embedded_text: str | None = None
@@ -329,6 +334,8 @@ _kiwi_analyzer = None
 _bm25_sparse_index = None
 _table_fact_cache = None
 _table_card_index = None
+# 재순위에 넣는 표 소개 글: (문서 번호, 표 번호) → 글(만들 수 없는 표는 빈 글). 문서가 바뀌면 통째로 새 dict로 바꾼다
+_rerank_card_cache: dict[tuple[str, int], str] = {}
 _document_progress: dict[int, dict] = {}
 
 logger.info(
@@ -3820,10 +3827,11 @@ def _invalidate_bm25_sparse_index() -> None:
 
 
 def _invalidate_query_caches() -> None:
-    """문서 업로드/삭제 후 질의용 메모리 캐시(BM25 index, 표 사실, 표 소개 글)를 함께 무효화한다."""
+    """문서 업로드/삭제 후 질의용 메모리 캐시(BM25 index, 표 사실, 표 소개 글, 재순위용 소개 글)를 함께 무효화한다."""
     _invalidate_bm25_sparse_index()
     _invalidate_table_fact_cache()
     _invalidate_table_card_index()
+    _invalidate_rerank_card_cache()
 
 
 def _build_sparse_index_record(chunk_id: str, document: str, metadata: dict) -> SparseIndexRecord:
@@ -4978,6 +4986,25 @@ def _list_document_tables(document_id: int) -> dict:
     ], "reason": None}
 
 
+def _load_tables_with_neighbors(
+    document_id: str,
+    numbers,
+) -> tuple[dict[int, TableSource], dict[int, set[str]]] | None:
+    """표 조각과, 조각을 표에 짝 짓는 데 쓰는 행 열쇠. 그 표의 청크에 함께 적힌 다른 표의 조각도 꺼낸다. 읽지 못하면 None."""
+    sources = _load_table_sources(document_id, numbers)
+    if not sources:
+        return None
+    neighbors = {
+        number for source in sources.values() for piece in source.raw_pieces for number in piece.numbers
+    } - set(sources)
+    if neighbors:
+        neighbor_sources = _load_table_sources(document_id, neighbors)
+        if not neighbor_sources:
+            return None
+        sources.update(neighbor_sources)
+    return sources, document_known_keys(sources.values())
+
+
 def _lookup_table(document_id: int, table_number: int) -> dict:
     """문서 번호와 표 번호로 표 하나의 전체를 만든다(#292). 근거 블록과 같은 조각, 같은 조립 함수를 쓰고 길이로 자르지 않는다.
 
@@ -4988,17 +5015,11 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
     def respond(table: dict | None, reason: str | None = None) -> dict:
         return {"document_id": document_id, "table_number": table_number, "table": table, "reason": reason}
 
-    sources = _load_table_sources(str(document_id), [table_number])
-    if not sources:
+    loaded = _load_tables_with_neighbors(str(document_id), [table_number])
+    if loaded is None:
         return respond(None, "load_failed")
+    sources, known_keys = loaded
     source = sources[table_number]
-    neighbors = {number for piece in source.raw_pieces for number in piece.numbers} - {table_number}
-    if neighbors:
-        neighbor_sources = _load_table_sources(str(document_id), neighbors)
-        if not neighbor_sources:
-            return respond(None, "load_failed")
-        sources.update(neighbor_sources)
-    known_keys = document_known_keys(sources.values())
     table = assemble_table(source, known_keys)
     if table is None:
         return respond(None, "table_not_found")
@@ -7170,6 +7191,115 @@ def _order_retrieval_results(
     return OrderedCandidates(fused=(docs, metadatas, ids), final=final, rerank=rerank)
 
 
+def _invalidate_rerank_card_cache() -> None:
+    """문서가 바뀌면 재순위용 소개 글을 다음 질의에서 다시 만들게 한다."""
+    global _rerank_card_cache
+    with _rerank_card_cache_lock:
+        _rerank_card_cache = {}
+
+
+def _build_rerank_cards(document_id: str, numbers: set[int]) -> dict[int, str] | None:
+    """문서 하나에서 표 번호별 재순위용 소개 글(행 이름 포함, 학년도 줄 없음). 표를 만들 수 없으면 빈 글, 읽지 못하면 None.
+
+    후보에 든 표만 만든다. 표 조회와 같은 조각을 써서, 소개 글 색인이 없거나 다른 설정으로 만들어졌어도 글이 같다.
+    학년도 줄을 빼는 것은 어느 해 판인지로 순위를 올리지 않기 위해서다(해는 화면에서 고른다).
+    """
+    loaded = _load_tables_with_neighbors(document_id, numbers)
+    if loaded is None:
+        return None
+    sources, known_keys = loaded
+    cards: dict[int, str] = {}
+    for number in numbers:
+        table = assemble_table(sources[number], known_keys)
+        if table is None:
+            cards[number] = ""
+            continue
+        start_meta = _table_start_meta(table, raw_pieces_with_table(sources[number], known_keys))
+        cards[number] = card_text(
+            table,
+            document_title=start_meta.get("source"),
+            academic_year=None,
+            table_title=_table_title(start_meta),
+            include_row_names=True,
+        )
+    return cards
+
+
+def _rerank_table_cards(metadatas: list[dict]) -> dict[tuple[str, int], str]:
+    """후보에 든 표의 재순위용 소개 글. 한 번 만든 글은 문서가 바뀔 때까지 기억한다. 없거나 읽지 못한 표는 넣지 않는다."""
+    wanted: dict[str, set[int]] = {}
+    for meta in metadatas:
+        document_id = str((meta or {}).get("document_id") or "").strip()
+        numbers = _table_numbers_from_metadata(meta or {})
+        if document_id and numbers:
+            wanted.setdefault(document_id, set()).update(numbers)
+    cache = _rerank_card_cache  # 만드는 동안 무효화되면 버려진 dict에 쓰게 해, 옛 글이 새 캐시에 남지 않게 한다
+    cards: dict[tuple[str, int], str] = {}
+    for document_id, numbers in wanted.items():
+        missing = {number for number in numbers if (document_id, number) not in cache}
+        built = _build_rerank_cards(document_id, missing) if missing else {}
+        for number, text in (built or {}).items():
+            cache[(document_id, number)] = text
+        for number in numbers:
+            text = cache.get((document_id, number), "")
+            if text:
+                cards[(document_id, number)] = text
+    return cards
+
+
+def _rerank_text(text: object) -> str:
+    return str(text or "").replace("\x00", "")[:RERANK_DOC_CHARS]
+
+
+def _rerank_inputs(docs: list[str], metadatas: list[dict]) -> list[list[tuple[int | None, str]]]:
+    """후보마다 재순위에 넣을 글들: (None, 문서 제목 한 줄 + 청크 글), 그리고 청크에 든 표마다 (표 번호, 소개 글)."""
+    cards = _rerank_table_cards(metadatas)
+    inputs = []
+    for doc, meta in zip(docs, metadatas):
+        meta = meta or {}
+        title = str(meta.get("source") or "")
+        texts: list[tuple[int | None, str]] = [(None, _rerank_text(f"문서: {title}\n{doc or ''}" if title else doc))]
+        document_id = str(meta.get("document_id") or "").strip()
+        for number in _table_numbers_from_metadata(meta):
+            if (document_id, number) in cards:
+                texts.append((number, _rerank_text(cards[(document_id, number)])))
+        inputs.append(texts)
+    return inputs
+
+
+def _request_rerank_scores(question: str, texts: list[str]) -> list[float]:
+    """재순위 서버가 글마다 매긴 점수(글 순서). 응답이 글 수와 맞지 않으면 예외를 낸다."""
+    response = httpx.post(
+        f"{RERANKER_URL}/rerank",
+        json={"query": question, "texts": texts, "truncate": True},
+        timeout=RERANK_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    scores = {int(item["index"]): float(item["score"]) for item in response.json()}
+    if sorted(scores) != list(range(len(texts))):
+        raise ValueError(f"재순위 응답의 index가 후보 {len(texts)}개와 맞지 않음")
+    return [scores[index] for index in range(len(texts))]
+
+
+def _score_rerank_inputs(
+    question: str,
+    inputs: list[list[tuple[int | None, str]]],
+) -> list[tuple[float, int | None, list[tuple[int | None, float]]]]:
+    """후보마다 (가장 높은 점수, 그 글의 표 번호(제목과 글이면 None), 글별 점수). 같은 글은 한 번만 매긴다."""
+    unique = list(dict.fromkeys(text for texts in inputs for _, text in texts))
+    score_of: dict[str, float] = {}
+    for start in range(0, len(unique), RERANK_BATCH_SIZE):
+        batch = unique[start:start + RERANK_BATCH_SIZE]
+        score_of.update(zip(batch, _request_rerank_scores(question, batch)))
+    results = []
+    for texts in inputs:
+        scored = [(number, score_of[text]) for number, text in texts]
+        # 점수가 같으면 앞의 글(제목과 글)로 매긴 것으로 적는다
+        number, best = max(scored, key=lambda item: item[1])
+        results.append((best, number, scored))
+    return results
+
+
 def _rerank_candidates(
     question: str,
     docs: list[str],
@@ -7180,24 +7310,32 @@ def _rerank_candidates(
 
     재순위 서버는 Hugging Face TEI의 POST /rerank다(질문 하나와 글 목록 → 글마다 점수). 나머지 후보는 순위 융합 순서
     그대로 뒤에 둔다. 꺼져 있거나(AI_RERANKER_URL 비어 있음) 서버가 실패하면 받은 순서를 그대로 돌려준다.
-    두 번째 값은 기록용 요약이다: 켜짐·사용 여부, 다시 매긴 후보 수, 걸린 초, 실패 이유, 청크 id별 점수.
+    RERANK_TITLE_CARD_INPUT_ENABLED가 켜져 있으면 청크 글 대신 _rerank_inputs의 글들로 매기고 후보마다 가장 높은 점수를 쓴다.
+    두 번째 값은 기록용 요약이다: 켜짐·사용 여부, 다시 매긴 후보 수, 걸린 초, 실패 이유, 청크 id별 점수. 글 모양이 켜졌으면
+    어느 모양으로 매겼는지(input)와 후보마다 글별 점수와 쓰인 글(inputs)도 담는다.
     """
     info = {"enabled": bool(RERANKER_URL), "used": False, "candidates": 0, "elapsed": 0.0, "error": None, "scores": {}}
     head = min(RERANK_CANDIDATES, len(docs))
     if not RERANKER_URL or head < 2:
         return (docs, metadatas, ids), info
-    texts = [str(doc or "").replace("\x00", "")[:RERANK_DOC_CHARS] for doc in docs[:head]]
     started = time.perf_counter()
     try:
-        response = httpx.post(
-            f"{RERANKER_URL}/rerank",
-            json={"query": question, "texts": texts, "truncate": True},
-            timeout=RERANK_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        scores = {int(item["index"]): float(item["score"]) for item in response.json()}
-        if sorted(scores) != list(range(head)):
-            raise ValueError(f"재순위 응답의 index가 후보 {head}개와 맞지 않음")
+        if RERANK_TITLE_CARD_INPUT_ENABLED:
+            info["input"] = "title_card"
+            scored = _score_rerank_inputs(question, _rerank_inputs(docs[:head], metadatas[:head]))
+            scores = [best for best, _, _ in scored]
+            info["inputs"] = [
+                {
+                    "chunk_id": str(ids[index]),
+                    "used": "title_text" if number is None else "table_card",
+                    "table_number": number,
+                    "title_text_score": texts[0][1],
+                    "table_card_scores": [{"table_number": card, "score": score} for card, score in texts[1:]],
+                }
+                for index, (_, number, texts) in enumerate(scored)
+            ]
+        else:
+            scores = _request_rerank_scores(question, [_rerank_text(doc) for doc in docs[:head]])
     except Exception as exc:  # 재순위는 순서를 다듬는 단계라, 실패해도 순위 융합 순서로 답한다
         info.update(elapsed=time.perf_counter() - started, error=f"{type(exc).__name__}: {exc}")
         logger.warning("[rerank] failed, keep fused order: %s", info["error"])
@@ -7848,6 +7986,8 @@ def _eval_runtime_settings() -> dict:
             "model": _reranker_model_info(),
             "candidates": RERANK_CANDIDATES,
             "doc_chars": RERANK_DOC_CHARS,
+            # 꺼져 있으면 기록이 그 전과 같도록 켜졌을 때만 남긴다
+            **({"title_card_input": True} if RERANK_TITLE_CARD_INPUT_ENABLED else {}),
         } if RERANKER_URL else None,
     }
 
