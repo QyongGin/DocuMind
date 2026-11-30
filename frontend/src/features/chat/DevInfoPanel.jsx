@@ -22,6 +22,13 @@ const RETRIEVERS = {
   table_fact_lexical: '표 사실',
 }
 
+const TABLE_REASONS = {
+  table_not_found: '색인에 없음',
+  load_failed: '색인에서 읽지 못함',
+  empty_table: '빈 표',
+  request_failed: '조회 실패',
+}
+
 function sourceTitle(source, index) {
   return source?.document_original_name || source?.source || `근거 ${index + 1}`
 }
@@ -64,6 +71,22 @@ function Scores({ items, label }) {
   )
 }
 
+// 보여 줄 표마다의 조회 결과. 서버가 이 정보를 열 때 다시 조회한 것이라 답할 때와 다를 수 있다
+function TableLookups({ lookups }) {
+  if (!lookups?.length) return null
+
+  return (
+    <ul className="dev-info__tables" aria-label="붙인 표">
+      {lookups.map((lookup) => (
+        <li key={`${lookup.documentId}-${lookup.tableNumber}`} className="dev-info__note">
+          표 (문서 {lookup.documentId}, 표 {lookup.tableNumber}){' '}
+          {lookup.reason ? `못 붙임: ${TABLE_REASONS[lookup.reason] ?? lookup.reason}` : lookup.title}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function DevInfoContent({ info }) {
   const trace = info.trace
   const sources = Array.isArray(info.sources) ? info.sources : []
@@ -84,6 +107,7 @@ function DevInfoContent({ info }) {
           {cited.size > 0 ? `지운 출처 번호 ${[...cited].join(', ')}` : '지운 출처 번호 없음'}
           {info.guidanceAttached ? ', 정해 둔 안내 붙임' : ''}
         </p>
+        <TableLookups lookups={info.tables} />
       </section>
 
       <section className="dev-info__block">
