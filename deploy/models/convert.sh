@@ -68,8 +68,9 @@ du -sh "$src"
 license=$src/LICENSE
 [ -f "$license" ] || license=/recipe/LICENSE
 cp "$license" "$src/config.json" "$src/tokenizer_config.json" "$out/"
-# 변환 이미지의 Transformers 4.57은 tokenizer_config.json의 extra_special_tokens가 목록이면(Transformers 5가 쓴 형식) 읽지 못한다.
-# 그런 원본만 나머지 파일을 링크한 자리에서 이 칸을 이름 붙은 형식으로 바꿔 읽힌다. 토큰 자체는 tokenizer.json에 그대로 있다
+# 변환 이미지의 Transformers 4.57은 Transformers 5 형식의 tokenizer_config.json을 다르게 읽는다: extra_special_tokens가 목록이면
+# 멈추고, 모델이 따로 둔 특수 토큰 칸(sot_token 등)을 특수 토큰으로 세지 않아 GGUF에서 보통 글자로 잘린다.
+# 그런 원본(목록 형식)만 나머지 파일을 링크한 자리에서 두 값을 4.57 형식(이름 붙은 extra_special_tokens)으로 바꿔 읽힌다
 staged=$(SRC="$src" python3 - <<'PY'
 import json
 import os
@@ -84,12 +85,16 @@ if isinstance(extra, list):
     for path in src.iterdir():
         if path.is_file() and path.name != "tokenizer_config.json":
             (staged / path.name).symlink_to(path)
-    config["extra_special_tokens"] = {f"extra_special_token_{number}": token for number, token in enumerate(extra)}
+    common = {"bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token"}
+    named = {key: value for key, value in config.items()
+             if key.endswith("_token") and isinstance(value, str) and key not in common}
+    named.update({f"extra_special_{number}_token": token for number, token in enumerate(extra)})
+    config["extra_special_tokens"] = named
     (staged / "tokenizer_config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     print(staged)
 PY
 )
-[ -z "$staged" ] || echo "extra_special_tokens를 이름 붙은 형식으로 바꿔 읽는다: $staged"
+[ -z "$staged" ] || echo "특수 토큰 설정을 Transformers 4.57 형식으로 바꿔 읽는다: $staged"
 # 아래 명령들은 표준 입력을 막는다: 이 스크립트 자체가 표준 입력으로 들어오고 있어, 읽으면 뒤 줄을 먹는다
 python3 /app/convert_hf_to_gguf.py "${staged:-$src}" --outtype bf16 --outfile "$out/$NAME-bf16.gguf" < /dev/null
 rm -rf "$out/hf"
