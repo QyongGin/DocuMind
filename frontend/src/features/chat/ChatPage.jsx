@@ -7,10 +7,8 @@ import { openChatStream } from '../../services/chatStream.js'
 import { getAuthProfile, hasAccessToken } from '../../services/authStorage.js'
 import { deleteChatSession, getChatSession, listChatSessions } from '../../services/chatHistoryApi.js'
 import { getSessionKey } from '../../utils/sessionKey.js'
-import { AnswerTables } from './AnswerTables.jsx'
+import { AnswerEvidence } from './AnswerEvidence.jsx'
 import { DevInfoPanel } from './DevInfoPanel.jsx'
-import { ReferenceList } from './ReferenceList.jsx'
-import { RefusalGuidance } from './RefusalGuidance.jsx'
 import inqLogoUrl from '../../images/inq-logo.png'
 import inqSymbolUrl from '../../images/inq-symbol.png'
 
@@ -779,9 +777,14 @@ function ChatPage() {
                   </article>
                 </div>
 
-                <AnswerTables key={`tables-${messageId}`} tables={tables} />
-                <RefusalGuidance guidance={guidance} />
-                <ReferenceList references={references} />
+                <AnswerEvidence
+                  key={`evidence-${messageId}`}
+                  messageId={messageId}
+                  tables={tables}
+                  guidance={guidance}
+                  references={references}
+                  getRequestOptions={() => ({ auth: refreshLoginState(), sessionKey: getSessionKey() })}
+                />
 
                 {isAdmin && messageId && !isStreaming && <DevInfoPanel key={messageId} messageId={messageId} />}
 
