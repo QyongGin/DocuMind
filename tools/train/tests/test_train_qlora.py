@@ -18,3 +18,11 @@ def test_input_ids_of_counts_tokens_not_keys_of_mapping_result():
 
 def test_input_ids_of_keeps_plain_token_list():
     assert input_ids_of([25, 8, 3218]) == [25, 8, 3218]
+
+
+def test_attention_option_overrides_only_when_given():
+    from train_qlora import parse_args
+
+    base = ["--model", "m", "--data", "d", "--out", "o"]
+    assert parse_args(base).attention is None  # 모델 설정을 따른다
+    assert parse_args(base + ["--attention", "model"]).attention == "model"

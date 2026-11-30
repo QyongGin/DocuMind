@@ -37,6 +37,7 @@ def test_default_recipe_keeps_ax_training_settings():
 
     assert (recipe.eos_token, recipe.expected_hello_tokens) == ("<|im_end|>", 6)
     assert (recipe.lora_targets, recipe.lora_modules, recipe.merge) == ("all-linear", None, "gpu")
+    assert recipe.attention == "model"  # 주의 계산을 바꾸지 않는다
     # A.X는 파일을 고정하지 않고 원본 틀로 학습한다
     assert (recipe.model_type, recipe.vocab_size, recipe.tokenizer_sha256, recipe.chat_template) == (None,) * 4
 
@@ -58,7 +59,7 @@ def test_gemma_recipe_pins_files_and_serving_values():
     recipe = load_recipe(GEMMA)
 
     assert (recipe.eos_token, recipe.expected_hello_tokens, recipe.vocab_size) == ("<turn|>", 14, 262144)
-    assert (recipe.model_type, recipe.merge) == ("gemma4_unified", "stream")
+    assert (recipe.model_type, recipe.merge, recipe.attention) == ("gemma4_unified", "stream", "block_sliding")
     assert recipe.chat_template.is_file() and len(recipe.tokenizer_sha256) == len(recipe.official_template_sha256) == 64
     modelfile = (GEMMA / "Modelfile.tmpl").read_text(encoding="utf-8")
     # 이름으로 틀을 고르는 renderer 'gemma4'는 등록 이름에 12b가 없으면 빈 사고 칸을 빼므로 큰 모델용을 못 박는다
@@ -85,6 +86,7 @@ def test_lora_module_count_mismatch_stops(tmp_path):
 @pytest.mark.parametrize("text, message", [
     (BASE.replace("TRAIN_MERGE=gpu", ""), "TRAIN_MERGE"),
     (BASE.replace("TRAIN_MERGE=gpu", "TRAIN_MERGE=cpu"), "gpu, stream"),
+    (BASE + "TRAIN_ATTENTION=other\n", "model, block_sliding"),
     (BASE + "TRAIN_CHAT_TEMPLATE=t.jinja\n", "함께 둔다"),
     (BASE + FULL_PINS.replace("TOKENIZER_SHA256=AB\n", ""), "함께 둔다"),
     (BASE + FULL_PINS.replace("TRAIN_CHAT_TEMPLATE=t.jinja\n", ""), "함께 둔다"),

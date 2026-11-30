@@ -22,11 +22,12 @@ import time
 from pathlib import Path
 
 from data import load_examples, split_examples, to_prompt_completion
-from model_recipe import DEFAULT_RECIPE_DIR, load_recipe
+from model_recipe import ATTENTION_MODES, DEFAULT_RECIPE_DIR, load_recipe
 from official_tokenizer import input_ids_of, load_tokenizer
+from sliding_attention import BLOCK_SLIDING, use_block_sliding
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, help="원본 모델 폴더(Hugging Face 형식)")
     parser.add_argument("--recipe", default=str(DEFAULT_RECIPE_DIR), help="모델 설정 폴더(deploy/models/<모델>)")
@@ -40,9 +41,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--attention", choices=ATTENTION_MODES, help="주의 계산. 주지 않으면 모델 설정(TRAIN_ATTENTION)을 따른다")
     parser.add_argument("--limit", type=int, default=0, help="학습 몫을 앞에서 이만큼만 쓴다(한 바퀴 시험)")
     parser.add_argument("--max-steps", type=int, default=-1, help="한 바퀴 시험: 이 걸음만 학습하고 반복별 검증은 하지 않는다")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def sha256_of(path: str) -> str:
@@ -133,6 +135,9 @@ def main() -> None:
     lora_names = sorted(name for name, module in trainer.model.named_modules() if getattr(module, "lora_A", None))
     recipe.check_lora_modules(lora_names)
     print(f"LoRA가 붙은 층 {len(lora_names)}개")
+    attention = args.attention or recipe.attention
+    if attention == BLOCK_SLIDING:
+        use_block_sliding(trainer.model.get_base_model())
     torch.cuda.reset_peak_memory_stats()
     train_started = time.time()
     trainer.train()
@@ -147,6 +152,7 @@ def main() -> None:
         "token_lengths": {"max": max(lengths), "median": sorted(lengths)[len(lengths) // 2]},
         "recipe": recipe.directory.name,
         "lora_modules": len(lora_names),
+        "attention": attention,
         "tokenizer": tokenizer_record(args.model, type(tokenizer).__name__, out / "adapter"),
         "best_checkpoint": trainer.state.best_model_checkpoint,
         "log_history": trainer.state.log_history,
