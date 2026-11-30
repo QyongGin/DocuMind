@@ -47,6 +47,12 @@ def test_three_header_lines():
     assert extend_header(raw, raw[:2]) == raw[:2]  # 둘째 줄의 합친 칸이 비어 있으면 값이 빈 행과 가를 수 없다
 
 
+def test_next_row_is_compared_with_the_subheader():
+    # 하위 머리 줄 아래의 글 행을 다시 첫 머리 줄과 견주지 않는다
+    lines = ["|학과|면접| |", "|---|---|---|", "| |일시|장소|", "| |오전|본관|", "|기계과|오후|별관|"]
+    assert extend_header(lines, lines[:2]) == lines[:3]
+
+
 def test_header_is_at_most_two_lines_longer():
     groups = ["나" * 8, "다" * 4 + "라" * 4, "마마바바사사아아", "자차카타파하거너"]
     lines = ["가 | " + " | ".join(row) for row in groups] + ["기계과 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8"]
@@ -71,6 +77,10 @@ def test_single_column_group_may_have_its_own_subheader():
     ["가나 1대 | 가나 1대 | 다라 1대 | 다라 1대", "정문앞 | 여섯시 | 후문앞 | 일곱시", "사거리 | 여덟시 | 역앞 | 아홉시"],
     # 표 전체가 한 칸으로 합쳐진 제목 줄
     ["모집 안내 | 모집 안내", "학과 | 정원", "기계과 | 가"],
+    # 세로로 합친 칸과 같은 글이 있어도 합치지 않은 열에 값(수)이 있으면 본문이다
+    ["학과 | 수시 | 수시 | 정시", "학과 | 일반고 | 특성화고 | 30", "기계과 | 가 | 나 | 다"],
+    # 열 수가 다른 행
+    ["학과 | 수시 | 수시 | 정시", "학과 | 일반고 | 특성화고", "기계과 | 가 | 나 | 다"],
     # 첫 칸이 빈 본문 행
     ["사진 | 이름 | 비고", " | 시약장 | 없음", " | 저울 | 있음"],
 ])
@@ -94,6 +104,8 @@ def test_repeated_header_of_several_pages_is_extended_too():
 def test_line_break_in_header_cell():
     lines = ["|학과|수시<br>모집| |", "|---|---|---|", "| |일반<br>고|특성화고|", "|기계과|1|2|"]
     assert extend_header(lines, lines[:2]) == lines[:3]
+    filled = ["수업<br>연한 | 수시 | 수시 | 정시", "수업 연한 | 일반고 | 특성화고 | 일반(수능)", "3년 | 가 | 나 | 다"]
+    assert extend_header(filled, filled[:1]) == filled[:2]
 
 
 # ---------------------------------------------------------------- 줄인 표의 머리글
@@ -110,6 +122,11 @@ def _reduced(piece):
 def test_raw_piece_gets_the_filled_header():
     assert _reduced([RAW[0], RAW[1], RAW[4]]) == [*MARKDOWN_HEADER, RAW[4]]
     assert _reduced(RAW) == [*MARKDOWN_HEADER, *RAW[3:]]  # 원문의 하위 머리 줄은 한 번만
+
+
+def test_blank_row_below_the_header_is_kept():
+    blank = "| | | | | |"
+    assert _reduced([RAW[0], RAW[1], blank, RAW[4]]) == [*MARKDOWN_HEADER, blank, RAW[4]]
 
 
 def test_partial_reduction_gets_the_filled_header_too():
@@ -148,6 +165,7 @@ def test_raw_table_reduction_is_unchanged():
     ("2.  정원외  전형  모집인원", "2. 정원외 전형 모집인원"),
     ("제 3장 등급별 분석", "제 3장 등급별 분석"),
     ("그 외", "그 외"),
+    ("가나 다 라 마대학", "가나 다 라 마대학"),
     ("Ⅲ.  면접고사", "Ⅲ. 면접고사"),
     ("모집<br>안내", "모집 안내"),
     ("  ", ""),
