@@ -85,7 +85,7 @@ class FastApiClientTest {
         });
         MockMultipartFile file = new MockMultipartFile("file", "notice.hwp", "application/x-hwp", new byte[]{1, 2, 3});
         FastApiDocumentMetadata metadata = new FastApiDocumentMetadata(
-                "www/bbs/11/1/a2", "https://www.example.ac.kr/notice/1", LocalDate.of(2026, 8, 1), 2026, 3L, "학사");
+                "www/bbs/11/1/a2", "https://www.example.ac.kr/notice/1", LocalDate.of(2026, 8, 1), 2026, 3L, "학사", false);
 
         fastApiClient.uploadDocument(file, 9L, metadata);
 
@@ -101,6 +101,10 @@ class FastApiClientTest {
         fastApiClient.uploadDocument(file, 10L, FastApiDocumentMetadata.EMPTY);
         assertFalse(requestBody.get().contains("name=\"ledger_id\""));
         assertFalse(requestBody.get().contains("name=\"category\""));
+        assertFalse(requestBody.get().contains("name=\"search_excluded\""));
+
+        fastApiClient.uploadDocument(file, 11L, new FastApiDocumentMetadata(null, null, null, null, null, null, true));
+        assertTrue(requestBody.get().contains("name=\"search_excluded\""));
     }
 
     @Test

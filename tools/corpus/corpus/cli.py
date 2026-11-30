@@ -8,6 +8,7 @@
     stats          대장 집계(형식·주제·개인정보·첨부 실측 크기)
     failures       실패 목록
     upload         대장 행을 서비스 백엔드 API로 올리기(관리자 비밀번호는 실행 때 입력, 이어 올리기)
+    groups         이미 올린 문서의 묶음 값(같은 종류 문서의 여러 해 판)을 대장으로 채우기
     origins        이미 올린 문서의 게시 정보(사이트·게시판·제목·첨부의 게시글)를 대장으로 채우기
     evalset        평가셋 자동 검증·이중 라벨링·분할·휴먼 리뷰·버전 고정(`python -m corpus evalset -h`)
 """
@@ -187,28 +188,43 @@ def cmd_upload(args) -> int:
         ledger.close()
 
 
+def cmd_groups(args) -> int:
+    """이미 올린 문서에 묶음 값(같은 종류 문서의 여러 해 판)을 채운다."""
+    def summary(updates: list[dict]) -> str:
+        return f"묶음 값 있음 {sum(1 for item in updates if item['groupKey'])}"
+
+    return fill_uploaded(args, "묶음 값", upload.group_updates, upload.fill_groups, summary)
+
+
 def cmd_origins(args) -> int:
+    def summary(updates: list[dict]) -> str:
+        named = sum(1 for item in updates if item.get("siteName"))
+        parents = sum(1 for item in updates if item.get("parentTitle"))
+        return f"사이트 이름 {named} · 첨부의 게시글 {parents}"
+
+    return fill_uploaded(args, "게시 정보", upload.origin_updates, upload.fill_origins, summary)
+
+
+def fill_uploaded(args, name: str, collect, fill, summary) -> int:
+    """이미 올린 문서의 값을 대장에서 모아(collect) 관리자 API로 채운다(fill)."""
     if not args.base_url.startswith(("http://", "https://")):
         print("--base-url은 http:// 또는 https://로 시작해야 합니다.", file=sys.stderr)
         return 2
     ledger = ledger_at(Path(args.root))
     try:
-        updates = upload.origin_updates(ledger.con, args.set)
-        named = sum(1 for item in updates if item.get("siteName"))
-        parents = sum(1 for item in updates if item.get("parentTitle"))
-        print(f"대상 {args.set} · 주소 {args.base_url} · 이미 올린 문서 {len(updates)}개 "
-              f"(사이트 이름 {named} · 첨부의 게시글 {parents})")
+        updates = collect(ledger.con, args.set)
+        print(f"대상 {args.set} · 주소 {args.base_url} · 이미 올린 문서 {len(updates)}개 ({summary(updates)})")
         if args.dry_run:
             for item in updates[:3]:
                 print(f"  {item}")
             return 0
-        if not args.yes and input("이 주소의 문서에 게시 정보를 채울까요? (y/N) ").strip().lower() != "y":
+        if not args.yes and input(f"이 주소의 문서에 채울까요? 채울 것: {name} (y/N) ").strip().lower() != "y":
             print("채우지 않았습니다.")
             return 1
         password = os.environ.get("DOCUMIND_ADMIN_PASSWORD") or getpass.getpass(f"{args.username} 비밀번호: ")
         client = upload.BackendClient(args.base_url, requests.Session())
         client.login(args.username, password)
-        result = upload.fill_origins(client, updates)
+        result = fill(client, updates)
         print(f"끝: 보냄 {result['sent']} · 바꾼 문서 {result['updated']} · 살아 있는 문서 없음 {len(result['missing'])}")
         for ledger_id in result["missing"][:10]:
             print(f"  없음: {ledger_id}")
@@ -270,7 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     up = commands.add_parser("upload", help="대장 행을 서비스 백엔드로 올리기(비밀번호는 실행 때 입력)")
     up.add_argument("--base-url", required=True, help="챗봇 화면 주소(예: http://데스크탑이름). /api로 백엔드를 부른다")
     up.add_argument("--set", choices=sorted(upload.SELECTIONS), required=True,
-                    help="service: 서비스 색인(색인 행) / dataset: 데이터셋용 색인(학습 몫, 묶음마다 한 판)")
+                    help="service: 서비스 색인(색인 행) / dataset: 데이터셋용 색인(학습 몫, 묶음마다 한 판) / "
+                         "editions: 서비스 문서의 지난해 판(검색 제외, 표의 해 버튼용)")
     up.add_argument("--username", default="admin", help="관리자 아이디(기본 admin)")
     up.add_argument("--formats", help="쉼표로 형식 고르기(예: hwp,html). 표본 시험용")
     up.add_argument("--limit", type=int, help="이번에 올릴 최대 문서 수. 표본 시험용")
@@ -287,6 +304,15 @@ def main(argv: list[str] | None = None) -> int:
     origins.add_argument("--dry-run", action="store_true", help="채울 문서 수와 앞의 몇 개만 보여 준다(요청 없음)")
     origins.add_argument("--yes", action="store_true", help="확인 질문 없이 바로 채운다")
     origins.set_defaults(func=cmd_origins)
+
+    groups = commands.add_parser("groups", help="이미 올린 문서의 묶음 값을 대장으로 채우기(표의 해 버튼용, 비밀번호는 실행 때 입력)")
+    groups.add_argument("--base-url", required=True, help="챗봇 화면 주소(예: http://데스크탑이름). /api로 백엔드를 부른다")
+    groups.add_argument("--set", choices=sorted(upload.SELECTIONS), required=True,
+                        help="올릴 때 쓴 대상(uploads 표의 ready·exists 행을 채운다)")
+    groups.add_argument("--username", default="admin", help="관리자 아이디(기본 admin)")
+    groups.add_argument("--dry-run", action="store_true", help="채울 문서 수와 앞의 몇 개만 보여 준다(요청 없음)")
+    groups.add_argument("--yes", action="store_true", help="확인 질문 없이 바로 채운다")
+    groups.set_defaults(func=cmd_groups)
 
     evalset_cli.add_parser(commands, DEFAULT_EVALSET)
     trainset_cli.add_parser(commands)

@@ -74,6 +74,7 @@ python3.12 -m venv .venv
 | 대상(`--set`) | 고르는 행 | 올릴 곳 |
 |---|---|---|
 | `service` | `index_status='색인'`(지금 유효한 문서) | 서비스 챗봇 |
+| `editions` | `service` 문서와 같은 묶음이고 학년도가 다른 보관 판(개인정보 `통과`) | 서비스 챗봇. 검색 제외로 올려 표의 해 버튼에만 쓴다 |
 | `dataset` | `split='학습'`이고 개인정보 `통과` | 데이터셋용 색인(서비스와 다른 compose 프로젝트, 다른 주소) |
 
 **준비**: 데스크탑이 켜져 있고 챗봇이 떠 있어야 한다(`docs/development/local-gpu/데스크탑-작업-시작-종료-절차.md`).
@@ -98,6 +99,13 @@ cd tools/corpus
   `service` 대상은 대장의 `uploaded_document_id`도 채운다.
 - 실패가 **연속 5번**이면 멈춘다(서버가 꺼졌거나 로그인이 끊긴 경우). 원인을 고친 뒤 같은 명령을 다시 실행한다.
 - 실패 이유가 "암호가 걸렸거나 배포용…"이면 한글에서 일반 문서나 PDF로 다시 저장해 관리자 화면으로 올린다.
+
+이미 올린 문서에 묶음 값 채우기(다시 색인하지 않는다):
+
+```bash
+.venv/bin/python -m corpus groups --base-url http://<챗봇 화면 주소> --set service --dry-run
+.venv/bin/python -m corpus groups --base-url http://<챗봇 화면 주소> --set service
+```
 
 결과 확인:
 

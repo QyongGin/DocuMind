@@ -27,6 +27,9 @@ import java.util.Arrays;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
@@ -115,6 +118,36 @@ class DocumentUploadApiTest {
         Document saved = documentRepository.findAll().get(0);
         assertEquals(new DocumentOrigin("www", "학교", "학사(11)", "report.pdf", "2학기 수강신청 안내",
                 "https://www.example.ac.kr/bbs/11/1"), saved.getOrigin());
+    }
+
+    @Test
+    @DisplayName("업로드 API - 묶음 값과 검색 제외를 받아 저장하고, 보내지 않으면 묶음 없이 검색되는 문서다")
+    void upload_bindsEdition() throws Exception {
+        mockMvc.perform(multipart("/api/documents")
+                        .file(new MockMultipartFile("file", "report.pdf", "application/pdf", PDF_BYTES))
+                        .param("groupKey", " 모집요강:신입생 ")
+                        .param("searchExcluded", "true")
+                        .header("Authorization", bearer()))
+                .andExpect(status().isOk());
+
+        Document saved = documentRepository.findAll().get(0);
+        assertEquals("모집요강:신입생", saved.getGroupKey());
+        assertTrue(saved.isSearchExcluded());
+        documentRepository.deleteAll();
+
+        mockMvc.perform(multipart("/api/documents")
+                        .file(new MockMultipartFile("file", "report.pdf", "application/pdf", PDF_BYTES))
+                        .header("Authorization", bearer()))
+                .andExpect(status().isOk());
+        assertNull(documentRepository.findAll().get(0).getGroupKey());
+        assertFalse(documentRepository.findAll().get(0).isSearchExcluded());
+
+        mockMvc.perform(multipart("/api/documents")
+                        .file(new MockMultipartFile("file", "other.pdf", "application/pdf", PDF_BYTES))
+                        .param("groupKey", "가".repeat(201))
+                        .header("Authorization", bearer()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", startsWith("문서 묶음 값")));
     }
 
     @Test

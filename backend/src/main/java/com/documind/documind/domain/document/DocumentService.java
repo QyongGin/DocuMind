@@ -116,6 +116,27 @@ public class DocumentService {
     @Transactional
     public DocumentUploadResponse upload(MultipartFile file, Long categoryId, DocumentSource source,
                                          DocumentOrigin origin, String username) {
+        return upload(file, categoryId, source, origin, DocumentEdition.EMPTY, username);
+    }
+
+    /**
+     * 문서를 출처 정보, 게시 정보(사이트·게시판·제목·첨부의 게시글), 판 정보(묶음 값, 검색 제외)와 함께 업로드한다.
+     *
+     * <p>게시 정보는 답 화면의 '참고한 문서'에만 쓰고 AI 서버에는 넘기지 않는다(ADR-0051 결정 2).
+     * 판 정보 가운데 검색 제외만 AI 서버에 넘긴다(#299).</p>
+     *
+     * @param file       업로드할 파일 (PDF/HWP/HWPX/DOCX/PPTX/XLSX/HTML)
+     * @param categoryId 연결할 카테고리 PK. 미분류면 null
+     * @param source     문서 대장 정보. 없으면 {@link DocumentSource#EMPTY}
+     * @param origin     게시 정보. 없으면 {@link DocumentOrigin#EMPTY}
+     * @param edition    판 정보. 없으면 {@link DocumentEdition#EMPTY}
+     * @param username   업로드한 관리자 계정명
+     * @return 업로드 결과 (document_id, 파일명, 파일 크기, 청크 수)
+     * @throws CustomException 형식이 틀리거나 같은 파일이 있으면(DUPLICATE_DOCUMENT, 409) 실패
+     */
+    @Transactional
+    public DocumentUploadResponse upload(MultipartFile file, Long categoryId, DocumentSource source,
+                                         DocumentOrigin origin, DocumentEdition edition, String username) {
         long processingStartNanos = System.nanoTime();
 
         // 파일 형식 검증: 브라우저 MIME 대신 확장자 + 파일 앞부분 서명으로 확인한다
@@ -149,6 +170,7 @@ public class DocumentService {
                 file.getSize(), fileType.getMimeType(), source, contentSha256
         );
         document.applyOrigin(origin);
+        document.applyEdition(edition);
         saveNewDocument(document);
         FastApiDocumentMetadata metadata = toFastApiMetadata(document);
 
@@ -239,7 +261,8 @@ public class DocumentService {
                 source.postedAt(),
                 source.academicYear(),
                 category != null ? category.getId() : null,
-                category != null ? category.getName() : null
+                category != null ? category.getName() : null,
+                document.isSearchExcluded()
         );
     }
 
@@ -324,6 +347,33 @@ public class DocumentService {
             found.add(document.getSourceLedgerId());
         }
         List<String> missing = originByLedgerId.keySet().stream().filter(id -> !found.contains(id)).toList();
+        return new DocumentOriginUpdateResponse(documents.size(), missing);
+    }
+
+    /**
+     * 이미 올린 문서의 묶음 값을 대장 ID로 채운다(#299). 같은 대장 ID의 살아 있는 문서는 모두 바꾼다.
+     *
+     * @param updates 대장 ID별 묶음 값(1~1,000개)
+     * @return 바꾼 문서 수와 살아 있는 문서가 없는 대장 ID
+     * @throws CustomException 개수나 형식이 틀리면 INVALID_DOCUMENT_SOURCE. 아무것도 바꾸지 않는다
+     */
+    @Transactional
+    public DocumentOriginUpdateResponse updateGroups(List<DocumentGroupUpdateRequest> updates) {
+        if (updates == null || updates.isEmpty() || updates.size() > MAX_ORIGIN_UPDATES) {
+            throw new CustomException(ErrorCode.INVALID_DOCUMENT_SOURCE,
+                    "묶음 값은 한 번에 1~" + MAX_ORIGIN_UPDATES + "개를 보냅니다.");
+        }
+        Map<String, String> groupByLedgerId = new LinkedHashMap<>();
+        for (DocumentGroupUpdateRequest update : updates) {
+            groupByLedgerId.put(update.requiredLedgerId(), new DocumentEdition(update.groupKey(), false).groupKey());
+        }
+        List<Document> documents = documentRepository.findAllBySourceLedgerIdInAndIsActiveTrue(groupByLedgerId.keySet());
+        Set<String> found = new HashSet<>();
+        for (Document document : documents) {
+            document.changeGroupKey(groupByLedgerId.get(document.getSourceLedgerId()));
+            found.add(document.getSourceLedgerId());
+        }
+        List<String> missing = groupByLedgerId.keySet().stream().filter(id -> !found.contains(id)).toList();
         return new DocumentOriginUpdateResponse(documents.size(), missing);
     }
 

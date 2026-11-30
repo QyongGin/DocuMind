@@ -114,6 +114,14 @@ public class Document {
     @Column(length = 1000)
     private String originParentUrl;
 
+    // 같은 종류 문서를 묶는 값(#299). 같은 묶음의 다른 학년도 문서가 표의 다른 해 판이다. 없으면 null
+    @Column(length = 200)
+    private String groupKey;
+
+    // 검색 제외 문서(#299): 표 조회만 되고 답의 근거로 검색되지 않는다
+    @Column(nullable = false)
+    private boolean searchExcluded;
+
     // 문서 자동 요약 결과. 고도화 단계에서 사용하므로 현재는 NULL 유지
     @Column(columnDefinition = "TEXT")
     private String summary;
@@ -214,6 +222,25 @@ public class Document {
         this.originTitle = origin.title();
         this.originParentTitle = origin.parentTitle();
         this.originParentUrl = origin.parentUrl();
+    }
+
+    /**
+     * 판 정보(묶음 값, 검색 제외)를 넣는다. 검색 제외는 색인할 때 정해지므로 올릴 때만 부른다.
+     *
+     * @param edition 판 정보. 없으면 {@link DocumentEdition#EMPTY}
+     */
+    public void applyEdition(DocumentEdition edition) {
+        this.groupKey = edition.groupKey();
+        this.searchExcluded = edition.searchExcluded();
+    }
+
+    /**
+     * 묶음 값을 바꾼다. 이미 올린 문서를 대장으로 채울 때 쓴다.
+     *
+     * @param groupKey 묶음 값. null이면 묶음에서 뺀다
+     */
+    public void changeGroupKey(String groupKey) {
+        this.groupKey = new DocumentEdition(groupKey, searchExcluded).groupKey();
     }
 
     /**

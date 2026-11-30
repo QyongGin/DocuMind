@@ -44,6 +44,7 @@ class FakeBackend:
         self.next_id = 100
         self.origin_calls = []
         self.origin_error = None
+        self.group_calls = []
         self.live_ledger_ids = None  # None이면 보낸 대장 ID가 모두 살아 있는 문서
 
     def post(self, url, json=None, files=None, data=None, timeout=None):
@@ -75,6 +76,9 @@ class FakeBackend:
             found = [i for i in ids if self.live_ledger_ids is None or i in self.live_ledger_ids]
             return FakeResponse(200, {"success": True, "data": {"updated": len(found),
                                                                 "missingLedgerIds": [i for i in ids if i not in found]}})
+        if url.endswith("/api/admin/documents/groups"):
+            self.group_calls.append(json)
+            return FakeResponse(200, {"success": True, "data": {"updated": len(json), "missingLedgerIds": []}})
         raise AssertionError(url)
 
     def get(self, url, timeout=None):
@@ -302,3 +306,58 @@ def test_fill_origins_stops_when_a_batch_is_rejected(ledger, tmp_path):
 
     with pytest.raises(upload.UploadStop, match="게시글 주소"):
         upload.fill_origins(uploader.client, [{"ledgerId": "a/1"}])
+
+
+def test_group_key_drops_only_year_parts():
+    assert upload.group_key({"group_id": "모집요강:신입생:2027"}) == "모집요강:신입생"
+    assert upload.group_key({"group_id": "모집요강:신입생:2027:확인서"}) == "모집요강:신입생:확인서"
+    assert upload.group_key({"group_id": "입시결과:지원/성적현황"}) == "입시결과:지원/성적현황"
+    # 연도처럼 보여도 마디 전체가 아니면 남긴다
+    assert upload.group_key({"group_id": "공지:2027안내:20271"}) == "공지:2027안내:20271"
+    assert upload.group_key({"group_id": None}) is None and upload.group_key({}) is None
+
+
+def test_upload_sends_group_key_and_only_editions_are_search_excluded(ledger, tmp_path):
+    add_rows(ledger, tmp_path,
+             row("guide/2027", group_id="모집요강:신입생:2027", academic_year=2027),
+             row("guide/2026", group_id="모집요강:신입생:2026", academic_year=2026, index_status="보관"))
+    fields = {}
+    for target in ("service", "editions"):
+        backend = FakeBackend()
+        uploader, _ = make_uploader(ledger, tmp_path, backend, target)
+        uploader.run(upload.select_rows(ledger.con, target))
+        fields[target] = [call["fields"] for call in backend.uploads]
+    assert [(f["ledgerId"], f["groupKey"], f.get("searchExcluded")) for f in fields["service"]] == [
+        ("guide/2027", "모집요강:신입생", None)]
+    assert [(f["ledgerId"], f["groupKey"], f.get("searchExcluded")) for f in fields["editions"]] == [
+        ("guide/2026", "모집요강:신입생", "true")]
+    # 지난해 판은 서비스 문서 번호 칸을 바꾸지 않는다
+    assert ledger.get("guide/2026")["uploaded_document_id"] is None
+
+
+def test_editions_are_past_versions_of_service_documents(ledger, tmp_path):
+    add_rows(ledger, tmp_path,
+             row("fee/2027", group_id="공지:등록금", academic_year=2027),
+             row("fee/2026", group_id="공지:등록금", academic_year=2026, index_status="보관"),
+             row("fee/2027-old", group_id="공지:등록금", academic_year=2027, index_status="보관"),  # 같은 해
+             row("fee/unknown", group_id="공지:등록금", academic_year=None, index_status="보관"),  # 학년도 모름
+             row("fee/held", group_id="공지:등록금", academic_year=2025, index_status="보관", pii_status="보류"),
+             row("fee/dup", group_id="공지:등록금", academic_year=2024, index_status="제외"),
+             row("fest/2025", group_id="공지:축제", academic_year=2025, index_status="보관"))  # 서비스에 같은 묶음 없음
+    assert [r["doc_id"] for r in upload.select_rows(ledger.con, "editions")] == ["fee/2026"]
+
+
+def test_fill_groups_sends_uploaded_documents_in_batches(ledger, tmp_path):
+    add_rows(ledger, tmp_path, row("a/1", group_id="모집요강:신입생:2027"), row("a/2"), row("a/3", group_id="공지:a"))
+    backend = FakeBackend()
+    uploader, _ = make_uploader(ledger, tmp_path, backend)
+    uploader.record(row("a/1"), upload.Result("ready", 101))
+    uploader.record(row("a/2"), upload.Result("exists", 102))
+    uploader.record(row("a/3"), upload.Result("failed", reason="처리 실패"))
+
+    updates = upload.group_updates(ledger.con, "service")
+    result = upload.fill_groups(uploader.client, updates, batch=1)
+
+    assert updates == [{"ledgerId": "a/1", "groupKey": "모집요강:신입생"}, {"ledgerId": "a/2", "groupKey": None}]
+    assert result == {"sent": 2, "updated": 2, "missing": []}
+    assert backend.group_calls == [[updates[0]], [updates[1]]]

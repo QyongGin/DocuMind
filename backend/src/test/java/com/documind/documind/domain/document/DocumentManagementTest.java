@@ -331,6 +331,20 @@ class DocumentManagementTest {
     }
 
     @Test
+    @DisplayName("문서 업로드 - 검색 제외를 AI 서버 메타데이터로 넘긴다")
+    void upload_searchExcludedSentToFastApi() {
+        when(fastApiClient.uploadDocument(any(MultipartFile.class), anyLong(), any(FastApiDocumentMetadata.class)))
+                .thenReturn(new FastApiUploadResponse("success", "notice.hwp", 2));
+
+        documentService.upload(new MockMultipartFile("file", "notice.hwp", "application/octet-stream", HWP_BYTES),
+                null, DocumentSource.EMPTY, DocumentOrigin.EMPTY, new DocumentEdition("모집요강", true), ADMIN_USERNAME);
+
+        ArgumentCaptor<FastApiDocumentMetadata> metadata = ArgumentCaptor.forClass(FastApiDocumentMetadata.class);
+        verify(fastApiClient).uploadDocument(any(MultipartFile.class), anyLong(), metadata.capture());
+        assertTrue(metadata.getValue().searchExcluded());
+    }
+
+    @Test
     @DisplayName("문서 업로드 - 출처 정보와 카테고리를 DB에 저장하고 AI 서버 메타데이터로 넘긴다")
     void upload_sourceInfoSavedAndSentToFastApi() {
         when(fastApiClient.uploadDocument(any(MultipartFile.class), anyLong(), any(FastApiDocumentMetadata.class)))
@@ -349,7 +363,7 @@ class DocumentManagementTest {
         ArgumentCaptor<FastApiDocumentMetadata> metadata = ArgumentCaptor.forClass(FastApiDocumentMetadata.class);
         verify(fastApiClient).uploadDocument(any(MultipartFile.class), eq(response.getDocumentId()), metadata.capture());
         assertEquals(new FastApiDocumentMetadata("www/bbs/11/1/a2", "https://www.example.ac.kr/notice/1",
-                LocalDate.of(2026, 8, 1), 2026, category.getId(), "학사"), metadata.getValue());
+                LocalDate.of(2026, 8, 1), 2026, category.getId(), "학사", false), metadata.getValue());
         DocumentListResponse listed = documentService.list().stream()
                 .filter(document -> document.getId().equals(response.getDocumentId()))
                 .findFirst()
