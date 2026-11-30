@@ -4901,9 +4901,26 @@ def _table_start_meta(table: AssembledTable, raw_pieces: list[RawPiece]) -> dict
     return (raw_pieces or table.odl_pieces)[0].meta
 
 
+SPACED_LETTERS_PATTERN = re.compile(r"(?<!\S)[가-힣](?: [가-힣]){2,}(?!\S)")
+
+
+def _clean_heading(text: str) -> str:
+    """제목 글의 빈칸을 정리한다. 모양을 맞추려 한 글자씩 띄어 쓴 글은 붙이고, 넓은 빈칸은 낱말 사이로 본다."""
+    words = [
+        SPACED_LETTERS_PATTERN.sub(lambda match: match.group(0).replace(" ", ""), word)
+        for word in re.split(r"\s{2,}", re.sub(r"<br\s*/?>", "  ", text, flags=re.IGNORECASE).strip())
+    ]
+    # '목      차'처럼 낱말이 모두 한 글자면 한 낱말이다
+    if len(words) > 1 and all(re.fullmatch(r"[가-힣]", word) for word in words):
+        return "".join(words)
+    return " ".join(word for word in words if word)
+
+
 def _table_title(start_meta: dict) -> str:
-    """표 제목(섹션 경로). 사용자에게 보이는 값이라 출처 응답과 같은 규칙으로 표 값처럼 보이는 header를 뺀다."""
-    return _format_header_path(_source_response_header_metadata(start_meta))
+    """표 제목(섹션 경로). 사용자에게 보이는 값이라 출처 응답과 같은 규칙으로 표 값처럼 보이는 header를 빼고 빈칸을 정리한다."""
+    headers = _source_response_header_metadata(start_meta)
+    parts = (_clean_heading(str(headers.get(key, ""))) for key in HEADER_METADATA_KEYS)
+    return " > ".join(part for part in parts if part)
 
 
 def _table_pages(table: AssembledTable, raw_pieces: list[RawPiece]) -> list[int]:

@@ -19,7 +19,11 @@
 4. 같은 표의 조각이 근거에 여럿이면 가장 높은 순위 블록 하나에 표를 한 번만 넣는다. 뒤 순위 블록은 표 줄과 주석 줄을 뺀 뒤
    (1) 남는 글이 없거나 (2) 남은 줄이 모두 그 표의 블록에 이미 든 줄(공백을 지운 글자가 똑같은 줄)이거나 (3) 새로 남는 줄이
    제목 줄(`#`으로 시작하는 줄, 색인이 청크 첫 줄에 붙인 섹션 줄)뿐이면 뺀다. 본문이 남으면 표 밖 글만 가진 블록으로 둔다.
-5. 줄인 표(문맥 길이를 넘을 때만, `main.py`가 정함): 검색된 조각과 머리글, 주석. 이름표는 「표 일부:」다.
+5. 줄인 표(문맥 길이를 넘을 때만, `main.py`가 정함): 검색된 조각과 머리글, 주석. 이름표는 「표 일부:」다. 채운 표를 원문 조각으로
+   줄일 때는 합친 칸이 빈 원문 머리글 대신 채운 머리글을 원문 모양으로 바꿔 붙인다(열 수가 같을 때만).
+6. 머리글: 첫 머리 줄(여러 쪽에서 되풀이되면 되풀이된 줄)과 이어지는 하위 머리 줄. 하위 머리 줄은 위 줄의 가로로 합친 칸 아래에
+   서로 다른 글이 놓이고, 합치지 않은 칸은 위 줄과 같거나 빈 줄이다
+   (세로로 합친 칸이 있으면 나머지는 달라도 된다).
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from opendataloader_contract_adapter import _row_is_subheader_of_merged_header, _table_cell_has_compact_value
 from table_numbering import _PIECE_MIN, _ROW, _SEP, _cells, _grams, _overlap, _row_key, _squash
 
 TEXT, TABLE, NOTE = "text", "table", "note"
@@ -37,6 +42,7 @@ TABLE_LABEL_FULL, TABLE_LABEL_PARTIAL = "표:", "표 일부:"
 HEADING = re.compile(r"^\s*#")
 # 줄 머리에서 떼는 글머리 기호와 공백
 _BULLET_PREFIX = re.compile(r"^[\s\-·]+")
+_LINE_BREAK = re.compile(r"<br\s*/?>", re.I)
 # 주석 표시: ※, *, ＊, (주), 주), 주 1)
 NOTE_MARK = re.compile(r"^(?:※|\*|＊|\(주\)|주\s*\d*\s*\))")
 
@@ -252,6 +258,51 @@ def header_lines(lines: Sequence[str]) -> list[str]:
     return list(lines[:1])
 
 
+def _line_cells(line: str) -> list[str]:
+    return _cells(line) if _ROW.match(line) else _pipe_cells(line)
+
+
+def _fill_merged_cells(row: Sequence[str]) -> list[str]:
+    """원문 머리글에서 첫 칸에만 적힌 가로로 합친 칸을 채운다: 빈칸에 왼쪽 글을 둔다."""
+    filled: list[str] = []
+    for cell in row:
+        filled.append(cell or (filled[-1] if filled else ""))
+    return filled
+
+
+def _is_subheader(row: Sequence[str], above: Sequence[str]) -> bool:
+    """위 머리 줄에 이어지는 하위 머리 줄인가. above는 합친 칸을 채운 위 줄이다.
+
+    합친 칸이 없는 열이 하나도 없으면(모든 열이 합친 칸 아래) 값이 놓인 첫 행과 가를 수 없어 하위 머리 줄로 보지 않는다.
+    세로로 합친 머리글(위 줄과 글이 같은 칸)이 하나라도 있으면 나머지 합치지 않은 칸은 글이 달라도 된다(한 열짜리 묶음의 하위 머리글).
+    """
+    unmerged = [
+        column for column, cell in enumerate(above)
+        if (column == 0 or above[column - 1] != cell) and (column + 1 == len(above) or above[column + 1] != cell)
+    ]
+    if not unmerged or len(row) != len(above) or any(_table_cell_has_compact_value(cell) for cell in row if cell):
+        return False
+    if any(row[column] and row[column] == above[column] for column in unmerged):
+        row = [above[column] if column in unmerged else cell for column, cell in enumerate(row)]
+    return _row_is_subheader_of_merged_header(row, above)
+
+
+def extend_header(full: Sequence[str], header: Sequence[str]) -> list[str]:
+    """머리글에 이어지는 하위 머리 줄(두 줄까지)을 더한다. 구분 줄은 행으로 세지 않는다."""
+    row_lines = [index for index, line in enumerate(full) if line.strip() and not _SEP.match(line)]
+    rows = [[_LINE_BREAK.sub(" ", cell).strip() for cell in _line_cells(full[index])] for index in row_lines]
+    count = known = sum(1 for line in header if line.strip() and not _SEP.match(line))
+    above = _fill_merged_cells(rows[known - 1]) if 0 < known <= len(rows) else []
+    # 본문이 한 줄도 남지 않으면 머리글이 아니라 표 전체다
+    while above and count < min(len(rows) - 1, known + 2) and _is_subheader(rows[count], above):
+        # 세로로 합친 칸(빈칸)은 위 줄의 글로 채워 다음 줄과 견준다
+        above = [cell or upper for cell, upper in zip(rows[count], above)]
+        count += 1
+    if count == known:
+        return list(header)
+    return list(full[:row_lines[count - 1] + 1])
+
+
 def join_raw_pieces(pieces: Iterable[Sequence[str]]) -> list[str]:
     """원문 청크 표 조각(청크 순서)을 표 하나로 잇는다. 뒤 조각이 되풀이한 머리(머리 줄 + 구분 줄)와 겹친 행은 한 번만 둔다."""
     out: list[str] = []
@@ -350,8 +401,8 @@ class AssembledTable:
         if not retrieved_runs:
             return list(self.full)
         lines = join_raw_pieces(lines for _, lines in sorted(retrieved_runs, key=lambda item: item[0]))
-        # 채운 표에서 고를 쪽이 없으면 검색된 원문 조각을 원문 모양 그대로 둔다(채운 표의 머리글은 모양이 달라 붙이지 않는다)
-        return self._with_header(lines) if self.shape == "raw" else lines
+        # 채운 표에서 고를 쪽이 없으면 검색된 원문 조각을 원문 모양으로 두고 머리글만 채운 것으로 바꾼다
+        return self._with_header(lines) if self.shape == "raw" else self._with_filled_header(lines)
 
     def retrieved_only(self, retrieved_runs: Sequence[tuple[int, Sequence[str]]], retrieved_odl_ids: set[str]) -> list[str]:
         """가장 작게 줄인 표: 검색된 조각 그 자체와 머리글. 「표 일부」(partial)로도 프롬프트가 상한을 넘을 때 쓴다.
@@ -366,11 +417,34 @@ class AssembledTable:
                 lines, _ = join_odl_pieces(piece.text.split("\n") for piece in chosen)
                 return self._with_header(lines)
             if retrieved_runs:
-                return join_raw_pieces(lines for _, lines in sorted(retrieved_runs, key=lambda item: item[0]))
+                return self._with_filled_header(
+                    join_raw_pieces(lines for _, lines in sorted(retrieved_runs, key=lambda item: item[0])))
             return list(self.header)
         if not retrieved_runs:
             return list(self.header)
         return self._with_header(join_raw_pieces(lines for _, lines in sorted(retrieved_runs, key=lambda item: item[0])))
+
+    def _with_filled_header(self, lines: list[str]) -> list[str]:
+        """채운 표의 머리글을 마크다운 모양으로 바꿔 원문 조각의 머리글 자리에 둔다.
+
+        원문 조각은 가로로 합친 머리글을 첫 칸에만 적고 하위 머리 줄을 본문에 둔다. 조각의 머리 줄이 이 표의 머리글이 아니면
+        (앞 쪽에서 이어진 행) 본문으로 남긴다. 열 수가 다르면 짝이 맞는지 알 수 없어 그대로 둔다.
+        """
+        header = [_line_cells(line) for line in self.header]
+        if len(lines) < 2 or not _SEP.match(lines[1]) or not header:
+            return lines
+        width = len(_cells(lines[0]))
+        if any(len(row) != width for row in header):
+            return lines
+        body = list(lines[2:])
+        if not _is_raw_of(_cells(lines[0]), header[0]):
+            body.insert(0, lines[0])
+        else:
+            for row in header[1:]:
+                if body and _is_raw_of(_cells(body[0]), row):
+                    body.pop(0)
+        first, *rest = ["|" + "|".join(row) + "|" for row in header]
+        return [first, "|" + "---|" * width, *rest, *body]
 
     def _with_header(self, lines: list[str]) -> list[str]:
         if not self.header or not lines:
@@ -378,6 +452,12 @@ class AssembledTable:
         if [_squash(line) for line in lines[:len(self.header)]] == [_squash(line) for line in self.header]:
             return lines
         return list(self.header) + lines
+
+
+def _is_raw_of(raw: Sequence[str], filled: Sequence[str]) -> bool:
+    """원문 줄이 채운 줄과 같은 줄인가: 글이 있는 칸이 모두 채운 칸과 같다(합친 칸의 빈칸은 보지 않는다)."""
+    pairs = [(_squash(a), _squash(b)) for a, b in zip(raw, filled) if _squash(a)]
+    return bool(pairs) and all(a == b for a, b in pairs)
 
 
 def document_known_keys(sources: Iterable[TableSource]) -> dict[int, set[str]]:
@@ -430,12 +510,12 @@ def assemble_table(source: TableSource, known_keys: Mapping[int, set[str]]) -> A
     odl_pieces = sorted(source.odl_pieces, key=lambda item: item.order)
     if odl_pieces:
         full, repeated = join_odl_pieces(piece.text.split("\n") for piece in odl_pieces)
-        header = full[:repeated] if repeated else full[:1]
+        header = extend_header(full, full[:repeated] if repeated else full[:1])
         return AssembledTable(key, "odl", full, header, notes, odl_pieces, symbols)
     if not raw_runs:
         return None
     full = join_raw_pieces(raw_runs)
-    return AssembledTable(key, "raw", full, header_lines(full), notes, [], symbols)
+    return AssembledTable(key, "raw", full, extend_header(full, header_lines(full)), notes, [], symbols)
 
 
 def count_body_rows(table: AssembledTable) -> int:
