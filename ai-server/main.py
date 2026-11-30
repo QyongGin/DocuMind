@@ -55,7 +55,11 @@ from table_blocks import (
     RawPiece,
     TableBlockAssembler,
     TableSource,
+    assemble_table,
+    document_known_keys,
+    raw_pieces_with_table,
     render_body as render_table_block_body,
+    table_numbers_within,
 )
 from table_numbering import (
     TABLE_NUMBERS_METADATA_KEY,
@@ -4784,6 +4788,7 @@ def _load_table_sources(document_id: str, numbers) -> dict[int, TableSource]:
                 chunk_id=str(meta.get("source_parent_chunk_id") or piece_id),
                 order=(page, parent_index),
                 text=str(text or ""),
+                meta=meta,
             )
             for number in piece_numbers:
                 if number in sources:
@@ -4792,11 +4797,61 @@ def _load_table_sources(document_id: str, numbers) -> dict[int, TableSource]:
         chunk_index = _metadata_int(meta.get("chunk_index"))
         if chunk_index is None:
             continue
-        raw_piece = RawPiece(chunk_index=chunk_index, text=str(text or ""), numbers=piece_numbers)
+        raw_piece = RawPiece(chunk_index=chunk_index, text=str(text or ""), numbers=piece_numbers, meta=meta)
         for number in piece_numbers:
             if number in sources:
                 sources[number].raw_pieces.append(raw_piece)
     return sources
+
+
+def _lookup_table(document_id: int, table_number: int) -> dict:
+    """문서 번호와 표 번호로 표 하나의 전체를 만든다(#292). 근거 블록과 같은 조각, 같은 조립 함수를 쓰고 길이로 자르지 않는다.
+
+    표가 둘 이상 든 청크는 다른 표의 행도 보고 조각을 짝 짓는다. 그래서 이 표의 청크에 함께 적힌 표 번호의 조각도 꺼낸다.
+    표를 만들 수 없으면 table이 None이고 reason에 이유가 있다: table_not_found(그 번호의 표 조각이 색인에 없음),
+    load_failed(조각을 읽지 못함).
+    """
+    def respond(table: dict | None, reason: str | None = None) -> dict:
+        return {"document_id": document_id, "table_number": table_number, "table": table, "reason": reason}
+
+    sources = _load_table_sources(str(document_id), [table_number])
+    if not sources:
+        return respond(None, "load_failed")
+    source = sources[table_number]
+    neighbors = {number for piece in source.raw_pieces for number in piece.numbers} - {table_number}
+    if neighbors:
+        neighbor_sources = _load_table_sources(str(document_id), neighbors)
+        if not neighbor_sources:
+            return respond(None, "load_failed")
+        sources.update(neighbor_sources)
+    known_keys = document_known_keys(sources.values())
+    table = assemble_table(source, known_keys)
+    if table is None:
+        return respond(None, "table_not_found")
+
+    raw_pieces = raw_pieces_with_table(source, known_keys)
+    shape_pieces = table.odl_pieces if table.shape == "odl" else raw_pieces
+    # 표 원문 블록(odl)의 메타데이터에는 섹션 경로가 없다. 표가 시작하는 원문 청크에서 읽고, 원문 청크가 없을 때만 블록 것을 쓴다
+    first_meta = (raw_pieces or table.odl_pieces)[0].meta
+    pages = [
+        page for piece in shape_pieces for page in (
+            _metadata_int(piece.meta.get("page_start") or piece.meta.get("page")),
+            _metadata_int(piece.meta.get("page_end")),
+        ) if page is not None
+    ]
+    return respond({
+        # 사용자에게 보이는 값이라 출처 응답과 같은 규칙으로 표 값처럼 보이는 header를 뺀다
+        "title": _format_header_path(_source_response_header_metadata(first_meta)),
+        "source": first_meta.get("source", ""),
+        "academic_year": first_meta.get("academic_year"),
+        "posted_at": first_meta.get("posted_at"),
+        "page_start": min(pages) if pages else None,
+        "page_end": max(pages) if pages else None,
+        "shape": table.shape,
+        "header": table.header,
+        "lines": table.full,
+        "notes": table.notes,
+    })
 
 
 def _table_block_evidence(doc: str, meta: dict, chunk_id: str) -> TableBlockEvidence:
@@ -4814,12 +4869,13 @@ def _table_block_evidence(doc: str, meta: dict, chunk_id: str) -> TableBlockEvid
 
 @dataclass
 class TableBlockPrompt:
-    """표 블록으로 만든 근거 글과 프롬프트(둘 다 NFC), 조립에 쓴 근거 수, 기록용 요약."""
+    """표 블록으로 만든 근거 글과 프롬프트(둘 다 NFC), 조립에 쓴 근거 수, 블록마다 실제로 넣은 표 번호, 기록용 요약."""
 
     context: str
     prompt: str
     considered: int
     block_of: dict[str, int | None]
+    table_numbers: dict[int, list[int]]  # 블록 번호(1부터) → 그 블록에 넣은 표 번호(전체든 일부든)
     info: dict
 
 
@@ -4951,6 +5007,14 @@ def _build_table_block_prompt(
         if number is not None and number > count:
             block_of[chunk_id] = None
     active_keys = [key for block in assembler.blocks[:count] for key in block.tables]
+    table_numbers = {number: [key[1] for key in block.tables]
+                     for number, block in enumerate(assembler.blocks[:count], start=1)}
+    if keep_lines is not None and not assembler.blocks[count - 1].plain:
+        # 끝 줄을 자른 블록: 잘린 뒤에도 남은 표만 센다. 앞의 「[출처 N]」 줄과 머리말 줄을 뺀 나머지가 본문에 남은 줄 수다
+        last_block = assembler.blocks[count - 1]
+        header = _format_block_metadata(*metas_by_block[id(last_block)], include_chunk=False)
+        table_numbers[count] = table_numbers_within(last_block, modes, reduced_lines,
+                                                    keep_lines - 1 - len(header.split("\n")))
     over_limit = tokens > PROMPT_TOKEN_LIMIT
     if over_limit:
         logger.warning("[table_block] prompt_over_limit tokens=%s limit=%s blocks=%s", tokens, PROMPT_TOKEN_LIMIT, count)
@@ -4978,7 +5042,8 @@ def _build_table_block_prompt(
         "over_limit": over_limit,
         "elapsed": time.perf_counter() - started,
     }
-    return TableBlockPrompt(context=context, prompt=prompt, considered=considered, block_of=block_of, info=info)
+    return TableBlockPrompt(context=context, prompt=prompt, considered=considered, block_of=block_of,
+                            table_numbers=table_numbers, info=info)
 
 
 def _load_parent_chunk(parent_chunk_id: str) -> tuple[str | None, dict | None]:
@@ -6998,7 +7063,12 @@ def _prepare_query(
             "page_end": meta.get("page_end"),
             "chunk_index": meta.get("chunk_index", _parse_chunk_index(chunk_id)),
             # 청크 전체를 반환하면 응답이 너무 커지므로 200자 미리보기만 포함
-            "content": _source_preview_content(doc, meta, source_block_cache=source_block_cache, analysis=analysis)
+            "content": _source_preview_content(doc, meta, source_block_cache=source_block_cache, analysis=analysis),
+            # 이 근거가 담은 표의 문서 안 번호(#292). 표 블록이 켜지면 그 블록에 실제로 넣은 표, 꺼지면 청크에 든 표
+            "table_numbers": (
+                table_block.table_numbers[table_block.block_of[str(chunk_id)]] if table_block
+                else list(_table_numbers_from_metadata(meta))
+            ),
         }
         source.update(_source_response_header_metadata(meta))
         sources.append(source)
@@ -7164,6 +7234,15 @@ async def list_document_chunks(document_id: int):
 
     chunks = await asyncio.to_thread(_get_from_chroma)
     return {"document_id": document_id, "chunks": chunks}
+
+
+@app.get("/documents/{document_id}/tables/{table_number}")
+async def get_document_table(document_id: int, table_number: int):
+    """
+    표 하나의 전체(머리글, 모든 행, 표 아래 주석, 제목, 문서 정보)를 조회한다.
+    표가 없거나 조각을 읽지 못하면 오류 대신 table이 null이고 reason에 이유를 담는다.
+    """
+    return await asyncio.to_thread(_lookup_table, document_id, table_number)
 
 
 @app.post("/debug/rag-trace")

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from table_numbering import _PIECE_MIN, _ROW, _SEP, _cells, _grams, _overlap, _row_key, _squash
 
@@ -236,20 +236,22 @@ def _pipe_cells(line: str) -> list[str]:
 
 @dataclass(frozen=True)
 class RawPiece:
-    """같은 표 번호가 든 원문 청크(색인 순서 chunk_index)."""
+    """같은 표 번호가 든 원문 청크(색인 순서 chunk_index). meta는 색인 메타데이터이고 표를 잇는 데는 쓰지 않는다."""
 
     chunk_index: int
     text: str
     numbers: tuple[int, ...]
+    meta: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
 class OdlPiece:
-    """같은 표 번호가 든 표 원문 블록(쪽 하나). order는 (쪽, 블록 순번)."""
+    """같은 표 번호가 든 표 원문 블록(쪽 하나). order는 (쪽, 블록 순번). meta는 색인 메타데이터이고 표를 잇는 데는 쓰지 않는다."""
 
     chunk_id: str
     order: tuple[int, int]
     text: str
+    meta: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass
@@ -329,6 +331,15 @@ def document_known_keys(sources: Iterable[TableSource]) -> dict[int, set[str]]:
                     if run.is_piece:
                         known.setdefault(source.number, set()).update(run.keys)
     return known
+
+
+def raw_pieces_with_table(source: TableSource, known_keys: Mapping[int, set[str]]) -> list[RawPiece]:
+    """그 표의 행이 실제로 든 원문 청크(청크 순서). 첫 청크가 표가 시작하는 조각이다."""
+    return [
+        piece for piece in sorted(source.raw_pieces, key=lambda item: item.chunk_index)
+        if any(number == source.number
+               for _, number in assign_runs(piece.text, piece.numbers or (source.number,), known_keys))
+    ]
 
 
 def _notes_after(text: str, assignments: Sequence[tuple[Run, int]], number: int) -> list[str]:
@@ -503,6 +514,24 @@ def _append(segments: list[Segment], segment: Segment) -> None:
 def _chunk_number(chunk_id: str) -> int:
     tail = str(chunk_id).rsplit("_", 1)[-1]
     return int(tail) if tail.isdigit() else 0
+
+
+def table_numbers_within(block: PlannedBlock, modes: Mapping[TableKey, str],
+                         reduced_lines: Mapping[TableKey, Mapping[str, list[str]]], kept_lines: int) -> list[int]:
+    """블록 본문(render_body)의 앞 kept_lines줄만 남았을 때 첫 줄이라도 남은 표의 번호."""
+    numbers: list[int] = []
+    position = 0
+    for segment in block.segments:
+        lines = segment.lines
+        if segment.kind == TABLE:
+            key = (block.evidence.document_id, segment.table)
+            mode = modes.get(key, "full")
+            if mode != "full":
+                lines = reduced_lines[key][mode]
+            if lines and position + 2 <= kept_lines:  # 이름표 줄과 표 첫 줄
+                numbers.append(segment.table)
+        position += 1 + len(lines)
+    return numbers
 
 
 def render_body(block: PlannedBlock, modes: Mapping[TableKey, str],
