@@ -14,6 +14,8 @@
 3. 주석: 표 바로 뒤, 다음 표나 제목 줄 전까지에서 주석 표시(`※`, `*`, `＊`, `주)`, `(주)`, `주 1)` 모양)로 시작하는 줄.
    줄 머리의 글머리 기호(`-`, `·`)와 공백은 떼고 본다. 번호 각주(`1)`, `①`), `1.`, `비고`, `참고`, `단위`는 주석 표시가 아니다.
    표를 채우려고 가져온 조각 뒤의 주석(큰 표는 끝 쪽에 한 번 나온다)도 표 바로 아래에 붙인다.
+   주석 표시가 없는 범례도 주석이다: 표 바로 뒤에 이어지고, 줄 머리 기호가 그 표의 칸에서 표시로 쓰였고(기호만 있는 칸, 글 끝에
+   붙은 기호), 주석 범위에서 그 기호로 시작하는 줄이 하나뿐인 줄. 같은 기호로 시작하는 줄이 여럿이면 글머리표로 본다.
 4. 같은 표의 조각이 근거에 여럿이면 가장 높은 순위 블록 하나에 표를 한 번만 넣는다. 뒤 순위 블록은 표 줄과 주석 줄을 뺀 뒤
    (1) 남는 글이 없거나 (2) 남은 줄이 모두 그 표의 블록에 이미 든 줄(공백을 지운 글자가 똑같은 줄)이거나 (3) 새로 남는 줄이
    제목 줄(`#`으로 시작하는 줄, 색인이 청크 첫 줄에 붙인 섹션 줄)뿐이면 뺀다. 본문이 남으면 표 밖 글만 가진 블록으로 둔다.
@@ -23,6 +25,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -43,6 +46,53 @@ TableKey = tuple[str, int]
 def is_note_line(line: str) -> bool:
     """주석 표시로 시작하는 줄인가. 줄 머리의 글머리 기호(-, ·)와 공백은 떼고 본다."""
     return bool(NOTE_MARK.match(_BULLET_PREFIX.sub("", line)))
+
+
+def _is_symbol(char: str) -> bool:
+    """표시로 쓰는 기호인가. 글자, 숫자, 공백, 문장 부호와 ASCII(마크다운 기호)는 아니다."""
+    return ord(char) > 127 and unicodedata.category(char).startswith("S")
+
+
+def marker_symbols(lines: Iterable[str]) -> set[str]:
+    """표의 칸에서 표시로 쓰인 기호: 기호만 있는 칸의 기호와 글 끝에 붙은 기호. 글 앞의 기호는 글머리표와 가를 수 없어 세지 않는다."""
+    symbols: set[str] = set()
+    for line in lines:
+        for cell in line.split("|"):
+            for char in reversed(re.sub(r"<br\s*/?>", " ", cell, flags=re.I).strip()):
+                if _is_symbol(char):
+                    symbols.add(char)
+                elif not char.isspace():
+                    break
+    return symbols
+
+
+def _line_symbol(line: str) -> str:
+    """줄 머리의 기호. 글머리 기호(-, ·)와 공백을 떼고 보며, 기호로 시작하지 않거나 기호뿐인 줄이면 빈 글."""
+    body = _BULLET_PREFIX.sub("", line).strip()
+    if not body or not _is_symbol(body[0]) or all(_is_symbol(char) or char.isspace() for char in body):
+        return ""
+    return body[0]
+
+
+def _legend_lines(lines: Sequence[str], start: int, symbols: set[str]) -> set[int]:
+    """표 바로 뒤(start부터)에 이어지는 범례 줄의 번호. 다음 표 줄이나 제목 줄 전까지를 본다."""
+    if not symbols:
+        return set()
+    span: list[int] = []
+    for index in range(start, len(lines)):
+        if _ROW.match(lines[index]) or HEADING.match(lines[index]):
+            break
+        if lines[index].strip():
+            span.append(index)
+    heads = [_line_symbol(lines[index]) for index in span]
+    legends: set[int] = set()
+    for index, head in zip(span, heads):
+        if is_note_line(lines[index]):
+            continue
+        if head not in symbols or heads.count(head) > 1:
+            break
+        legends.add(index)
+    return legends
 
 
 def squash(line: str) -> str:
@@ -132,9 +182,14 @@ class Segment:
     table: int | None = None
 
 
-def split_segments(text: str, assignments: Sequence[tuple[Run, int]]) -> list[Segment]:
+def split_segments(
+    text: str,
+    assignments: Sequence[tuple[Run, int]],
+    symbols: Mapping[int, set[str]] | None = None,
+) -> list[Segment]:
     """청크 글을 원문 순서의 조각으로 나눈다. 표 조각 뒤 주석 범위(다음 표 조각이나 제목 줄 전까지)의 주석 표시 줄은 주석이다.
 
+    symbols는 표 번호마다 그 표의 칸에서 표시로 쓰인 기호다(marker_symbols). 표 바로 뒤의 그 기호 범례 줄도 주석이다.
     빈 줄은 조각 경계에서 떼고, 표 밖 글 조각 안의 빈 줄은 그대로 둔다.
     """
     lines = (text or "").split("\n")
@@ -142,6 +197,7 @@ def split_segments(text: str, assignments: Sequence[tuple[Run, int]]) -> list[Se
     segments: list[Segment] = []
     pending_blank = 0
     note_table: int | None = None  # 주석 범위가 열린 표
+    legends: set[int] = set()  # 그 표의 범례 줄 번호
     index = 0
 
     def push(kind: str, line: str, table: int | None) -> None:
@@ -162,15 +218,17 @@ def split_segments(text: str, assignments: Sequence[tuple[Run, int]]) -> list[Se
             pending_blank = 0
             note_table = number
             index = run.end
+            legends = _legend_lines(lines, index, (symbols or {}).get(number, set()))
             continue
         line = lines[index]
+        is_legend = index in legends
         index += 1
         if not line.strip():
             pending_blank += 1
             continue
         if HEADING.match(line):
             note_table = None
-        if note_table is not None and is_note_line(line):
+        if note_table is not None and (is_legend or is_note_line(line)):
             push(NOTE, line, note_table)
         else:
             push(TEXT, line, None)
@@ -274,6 +332,7 @@ class AssembledTable:
     header: list[str]
     notes: list[str]
     odl_pieces: list[OdlPiece]
+    symbols: set[str] = field(default_factory=set)  # 칸에서 표시로 쓰인 기호(범례를 찾는 데 쓴다)
 
     def partial(self, retrieved_runs: Sequence[tuple[int, Sequence[str]]], retrieved_odl_ids: set[str]) -> list[str]:
         """줄인 표: 검색된 조각(청크 순서)과 머리글. 채운 표 모양이면 검색된 원문 조각과 글이 겹치는 쪽 조각을 고른다."""
@@ -342,9 +401,9 @@ def raw_pieces_with_table(source: TableSource, known_keys: Mapping[int, set[str]
     ]
 
 
-def _notes_after(text: str, assignments: Sequence[tuple[Run, int]], number: int) -> list[str]:
+def _notes_after(text: str, assignments: Sequence[tuple[Run, int]], number: int, symbols: set[str]) -> list[str]:
     return [
-        line for segment in split_segments(text, assignments)
+        line for segment in split_segments(text, assignments, {number: symbols})
         if segment.kind == NOTE and segment.table == number for line in segment.lines
     ]
 
@@ -352,12 +411,18 @@ def _notes_after(text: str, assignments: Sequence[tuple[Run, int]], number: int)
 def assemble_table(source: TableSource, known_keys: Mapping[int, set[str]]) -> AssembledTable | None:
     """표 하나의 조각을 이어 표 전체와 주석을 만든다. 조각이 없으면 None."""
     raw_runs: list[list[str]] = []
-    notes: list[str] = []
-    seen_notes: set[str] = set()
+    assigned_pieces = []
     for piece in sorted(source.raw_pieces, key=lambda item: item.chunk_index):
         assignments = assign_runs(piece.text, piece.numbers or (source.number,), known_keys)
         raw_runs += [list(run.lines) for run, number in assignments if number == source.number]
-        for line in _notes_after(piece.text, assignments, source.number):
+        assigned_pieces.append((piece.text, assignments))
+    # 범례는 끝 조각 뒤에 있고 그 기호는 앞 조각의 칸에만 있을 수 있어, 조각을 모두 본 뒤 주석을 모은다
+    symbols = marker_symbols(line for run in raw_runs for line in run)
+    symbols |= marker_symbols(line for piece in source.odl_pieces for line in piece.text.split("\n"))
+    notes: list[str] = []
+    seen_notes: set[str] = set()
+    for text, assignments in assigned_pieces:
+        for line in _notes_after(text, assignments, source.number, symbols):
             if _squash(line) not in seen_notes:
                 seen_notes.add(_squash(line))
                 notes.append(line)
@@ -366,11 +431,11 @@ def assemble_table(source: TableSource, known_keys: Mapping[int, set[str]]) -> A
     if odl_pieces:
         full, repeated = join_odl_pieces(piece.text.split("\n") for piece in odl_pieces)
         header = full[:repeated] if repeated else full[:1]
-        return AssembledTable(key, "odl", full, header, notes, odl_pieces)
+        return AssembledTable(key, "odl", full, header, notes, odl_pieces, symbols)
     if not raw_runs:
         return None
     full = join_raw_pieces(raw_runs)
-    return AssembledTable(key, "raw", full, header_lines(full), notes, [])
+    return AssembledTable(key, "raw", full, header_lines(full), notes, [], symbols)
 
 
 def count_body_rows(table: AssembledTable) -> int:
@@ -462,7 +527,8 @@ class TableBlockAssembler:
         else:
             known = document_known_keys(self._sources.get(document_id, {}).values())
             assignments = assign_runs(evidence.text, evidence.numbers, known)
-            segments = split_segments(evidence.text, assignments)
+            segments = split_segments(evidence.text, assignments,
+                                      {number: table.symbols for number, table in tables.items()})
             chunk_index = _chunk_number(evidence.chunk_id)
             for run, number in assignments:
                 self.retrieved_runs.setdefault((document_id, number), []).append((chunk_index, list(run.lines)))
