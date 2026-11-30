@@ -90,6 +90,8 @@ public class ChatService {
         // 6. 세션의 마지막 활동 시각 갱신. 사이드바 목록의 최신 활동 순 정렬에 사용
         chatSessionRepository.updateUpdatedAt(session.getId(), LocalDateTime.now());
 
+        AnswerTables tables = answerTableLoader.load(screenAnswer.tableRefs(), request.getQuestion());
+
         // 7. 처리 기록(ADR-0052)을 답과 같은 트랜잭션에 저장한다
         saveTrace(message.getId(), fastApiResponse.getTrace());
 
@@ -97,10 +99,10 @@ public class ChatService {
                 .sessionId(session.getId())
                 .messageId(message.getId())
                 .answer(screenAnswer.text())
-                .references(screenAnswer.references())
+                .references(screenAnswerMaker.references(screenAnswer, tables))
                 .guidance(screenAnswer.guidance())
                 .links(screenAnswer.links())
-                .tables(answerTableLoader.load(screenAnswer.tableRefs()).tables())
+                .tables(tables.tables())
                 .build();
     }
 
@@ -316,10 +318,30 @@ public class ChatService {
                 screenAnswer == null ? List.of() : screenAnswer.citedSources(),
                 screenAnswer != null && screenAnswer.refusedOnly(),
                 screenAnswer != null && screenAnswer.workingLinesRemoved(),
-                screenAnswer == null ? List.of() : answerTableLoader.load(screenAnswer.tableRefs()).lookups(),
+                screenAnswer == null ? List.of() : answerTableLoader.load(screenAnswer.tableRefs(), message.getQuestion()).lookups(),
                 sources,
                 trace
         );
+    }
+
+    /**
+     * 답에 붙은 표를 다른 해 판으로 바꿔 받는다(#299). 새 질문도 모델 호출도 없다.
+     * 로그인 사용자는 userId로, 비로그인 사용자는 sessionKey로 답의 소유권을 확인하고, 그 답에서 고를 수 있는 표만 준다.
+     *
+     * @param messageId  답(메시지) ID
+     * @param userId     로그인 사용자 ID. 비로그인이면 null
+     * @param sessionKey 비로그인 세션 키
+     * @param requested  고른 판의 문서 번호와 표 번호
+     * @return 고른 판의 표
+     * @throws CustomException 내 답이 아니면 CHAT_MESSAGE_NOT_FOUND, 그 답에서 고를 수 없는 표면 ANSWER_TABLE_NOT_FOUND
+     */
+    @Transactional(readOnly = true)
+    public AnswerTable getAnswerTable(Long messageId, Long userId, String sessionKey, TableRef requested) {
+        ChatMessage message = resolveMessage(messageId, userId, sessionKey);
+        ScreenAnswer screenAnswer = screenAnswerOf(message, deserializeSources(message.getSourceDocs()));
+        return Optional.ofNullable(screenAnswer)
+                .flatMap(answer -> answerTableLoader.loadEdition(answer.tableRefs(), requested))
+                .orElseThrow(() -> new CustomException(ErrorCode.ANSWER_TABLE_NOT_FOUND));
     }
 
     /**
@@ -355,14 +377,17 @@ public class ChatService {
                                                   AnswerTableLoader.Batch tableBatch) {
         List<Map<String, Object>> sources = deserializeSources(message.getSourceDocs());
         ScreenAnswer screenAnswer = screenAnswerOf(message, sources);
+        AnswerTables tables = screenAnswer == null ? AnswerTables.EMPTY
+                : tableBatch.load(screenAnswer.tableRefs(), message.getQuestion());
         return ChatMessageResponse.builder()
                 .messageId(message.getId())
                 .question(message.getQuestion())
                 .answer(screenAnswer == null ? null : screenAnswer.text())
-                .references(screenAnswer == null ? List.of() : screenAnswer.references())
+                .references(screenAnswer == null ? List.of()
+                        : screenAnswerMaker.references(screenAnswer, tables))
                 .guidance(screenAnswer == null ? null : screenAnswer.guidance())
                 .links(screenAnswer == null ? List.of() : screenAnswer.links())
-                .tables(screenAnswer == null ? List.of() : tableBatch.load(screenAnswer.tableRefs()).tables())
+                .tables(tables.tables())
                 .feedbackScore(feedbackScore)
                 .createdAt(message.getCreatedAt())
                 .build();
@@ -420,6 +445,7 @@ public class ChatService {
                 command.emitter(),
                 message.getId(),
                 session.getId(),
+                command.question(),
                 objectMapper,
                 chatStreamPersistenceService,
                 sourceDocumentMetadataEnricher,

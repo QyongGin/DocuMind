@@ -313,6 +313,19 @@ class FastApiClientTest {
     }
 
     @Test
+    void getDocumentTablesReadsListAndReason() {
+        server.createContext("/documents/51/tables", exchange -> sendJson(exchange, """
+                {"document_id": 51, "reason": null, "tables": [
+                 {"table_number": 1, "title": "계열별 등록금", "header": ["|계열|등록금|", "|---|---|"], "page_start": 2, "row_count": 3}]}"""));
+        server.createContext("/documents/52/tables", exchange -> sendJson(exchange,
+                "{\"document_id\": 52, \"tables\": [], \"reason\": \"load_failed\"}"));
+
+        assertEquals(new FastApiDocumentTablesResponse(51L, List.of(new FastApiDocumentTablesResponse.Summary(
+                1, "계열별 등록금", List.of("|계열|등록금|", "|---|---|"))), null), fastApiClient.getDocumentTables(51L));
+        assertEquals("load_failed", fastApiClient.getDocumentTables(52L).reason());
+    }
+
+    @Test
     void getDocumentTableMapsFailuresAndUsesTableTimeout() {
         server.createContext("/documents/51/tables/1", exchange -> sendJson(exchange, 500, "{}"));
         server.createContext("/documents/51/tables/2", exchange -> {

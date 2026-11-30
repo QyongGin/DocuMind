@@ -27,6 +27,7 @@ class SseStreamingContext {
     private final SseEmitter emitter;
     private final Long messageId;
     private final Long sessionId;
+    private final String question;
     private final ObjectMapper objectMapper;
     private final ChatStreamPersistenceService persistenceService;
     private final ScreenAnswerMaker screenAnswerMaker;
@@ -47,6 +48,7 @@ class SseStreamingContext {
             SseEmitter emitter,
             Long messageId,
             Long sessionId,
+            String question,
             ObjectMapper objectMapper,
             ChatStreamPersistenceService persistenceService,
             SourceDocumentMetadataEnricher sourceDocumentMetadataEnricher,
@@ -56,6 +58,7 @@ class SseStreamingContext {
         this.emitter = emitter;
         this.messageId = messageId;
         this.sessionId = sessionId;
+        this.question = question;
         this.objectMapper = objectMapper;
         this.persistenceService = persistenceService;
         this.sourceDocumentMetadataEnricher = sourceDocumentMetadataEnricher;
@@ -185,7 +188,7 @@ class SseStreamingContext {
         saveTrace(node.get("trace"));
         // 확인 줄로 시작했는데 결론 줄머리가 오지 않은 답은 붙잡아 둔 원문을 끝에 흘린다. 화면은 곧 done의 답으로 바뀐다
         sendVisible(citationFilter.accept(workingLineFilter.flush()));
-        answerTableLoader.loadAsync(screenAnswer.tableRefs(), tables -> sendDone(screenAnswer, tables));
+        answerTableLoader.loadAsync(screenAnswer.tableRefs(), question, tables -> sendDone(screenAnswer, tables));
     }
 
     // 표가 있으면 조회 스레드에서, 없으면 스트림 스레드에서 불린다. 답은 이미 저장했으므로 보내다 실패해도 기록은 남는다
@@ -239,7 +242,7 @@ class SseStreamingContext {
         outbound.put("done", true);
         outbound.put("messageId", messageId);
         outbound.put("answer", screenAnswer.text());
-        outbound.put("references", screenAnswer.references());
+        outbound.put("references", screenAnswerMaker.references(screenAnswer, tables));
         outbound.put("guidance", screenAnswer.guidance());
         outbound.put("links", screenAnswer.links());
         outbound.put("tables", tables.tables());

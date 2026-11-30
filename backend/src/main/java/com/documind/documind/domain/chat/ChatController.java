@@ -127,6 +127,23 @@ public class ChatController {
     }
 
     /**
+     * GET /api/chat/messages/{messageId}/tables/{documentId}/{tableNumber} — 답에 붙은 표를 다른 해 판으로 바꿔 받는다(#299).
+     * 로그인 사용자는 JWT userId, 비로그인 사용자는 X-Session-Key로 답의 소유권을 확인한다.
+     */
+    @GetMapping("/messages/{messageId}/tables/{documentId}/{tableNumber}")
+    public ResponseEntity<ApiResponse<AnswerTable>> answerTable(
+            @PathVariable Long messageId,
+            @PathVariable Long documentId,
+            @PathVariable int tableNumber,
+            Authentication authentication,
+            @RequestHeader(value = "X-Session-Key", required = false) String sessionKey
+    ) {
+        Long userId = extractUserId(authentication);
+        return ResponseEntity.ok(ApiResponse.success(
+                chatService.getAnswerTable(messageId, userId, sessionKey, new TableRef(documentId, tableNumber))));
+    }
+
+    /**
      * Authentication 객체에서 userId를 추출한다.
      * AnonymousAuthenticationToken.isAuthenticated()는 true를 반환하므로 instanceof로 명시적으로 구분한다.
      * 비로그인이거나 details가 JwtAuthenticationDetails가 아니면 null을 반환해 sessionKey 분기로 처리한다.
