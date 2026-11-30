@@ -58,6 +58,7 @@ from table_blocks import (
     TableBlockAssembler,
     TableSource,
     assemble_table,
+    count_body_rows,
     document_known_keys,
     raw_pieces_with_table,
     render_body as render_table_block_body,
@@ -4877,6 +4878,61 @@ def _table_title(start_meta: dict) -> str:
     return _format_header_path(_source_response_header_metadata(start_meta))
 
 
+def _table_pages(table: AssembledTable, raw_pieces: list[RawPiece]) -> list[int]:
+    """표 모양을 이룬 조각의 시작 쪽과 끝 쪽. 쪽이 없는 형식이면 빈 목록."""
+    shape_pieces = table.odl_pieces if table.shape == "odl" else raw_pieces
+    return [
+        page for piece in shape_pieces for page in (
+            _metadata_int(piece.meta.get("page_start") or piece.meta.get("page")),
+            _metadata_int(piece.meta.get("page_end")),
+        ) if page is not None
+    ]
+
+
+def _assemble_document_tables(document_id: int | str) -> list[tuple[int, AssembledTable, list[RawPiece], TableSource]]:
+    """문서 하나의 표를 모두 조립한다. (표 번호, 표, 행이 든 원문 조각, 꺼낸 조각 전체)를 표 번호 순서로 돌려준다.
+
+    표 조각을 읽지 못하면 예외를 그대로 낸다(빈 목록이면 표가 없는 문서와 구별되지 않는다).
+    """
+    document_key = str(document_id)
+    entries = _get_collection_entries_paged(
+        source_block_collection,
+        where={"document_id": document_key},
+        include=["documents", "metadatas"],
+    )
+    numbers = sorted({number for meta in entries["metadatas"] for number in _table_numbers_from_metadata(meta or {})})
+    sources = _table_sources_from_entries(document_key, numbers, entries)
+    known_keys = document_known_keys(sources.values())
+    assembled = []
+    for number, source in sources.items():
+        table = assemble_table(source, known_keys)
+        if table is not None:
+            assembled.append((number, table, raw_pieces_with_table(source, known_keys), source))
+    return assembled
+
+
+def _list_document_tables(document_id: int) -> dict:
+    """문서 하나의 표 목록(#299). 표마다 번호, 제목, 머리글, 시작 쪽, 행 수만 있고 행과 주석은 없다.
+
+    표가 없는 문서는 빈 목록이고, 조각을 읽지 못하면 reason이 load_failed다.
+    """
+    try:
+        assembled = _assemble_document_tables(document_id)
+    except Exception:
+        logger.exception("[table_list] failed_to_load_table_pieces document_id=%s", document_id)
+        return {"document_id": document_id, "tables": [], "reason": "load_failed"}
+    return {"document_id": document_id, "tables": [
+        {
+            "table_number": number,
+            "title": _table_title(_table_start_meta(table, raw_pieces)),
+            "header": table.header,
+            "page_start": min(_table_pages(table, raw_pieces), default=None),
+            "row_count": count_body_rows(table),
+        }
+        for number, table, raw_pieces, _ in assembled
+    ], "reason": None}
+
+
 def _lookup_table(document_id: int, table_number: int) -> dict:
     """문서 번호와 표 번호로 표 하나의 전체를 만든다(#292). 근거 블록과 같은 조각, 같은 조립 함수를 쓰고 길이로 자르지 않는다.
 
@@ -4903,14 +4959,8 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
         return respond(None, "table_not_found")
 
     raw_pieces = raw_pieces_with_table(source, known_keys)
-    shape_pieces = table.odl_pieces if table.shape == "odl" else raw_pieces
     first_meta = _table_start_meta(table, raw_pieces)
-    pages = [
-        page for piece in shape_pieces for page in (
-            _metadata_int(piece.meta.get("page_start") or piece.meta.get("page")),
-            _metadata_int(piece.meta.get("page_end")),
-        ) if page is not None
-    ]
+    pages = _table_pages(table, raw_pieces)
     return respond({
         "title": _table_title(first_meta),
         "source": first_meta.get("source", ""),
@@ -4936,20 +4986,9 @@ def _build_table_cards(document_id: int | str) -> list[Document]:
     표 조각을 읽지 못하면 예외를 그대로 낸다(빈 목록으로 돌려주면 있던 소개 글을 지우게 된다).
     """
     document_key = str(document_id)
-    entries = _get_collection_entries_paged(
-        source_block_collection,
-        where={"document_id": document_key},
-        include=["documents", "metadatas"],
-    )
-    numbers = sorted({number for meta in entries["metadatas"] for number in _table_numbers_from_metadata(meta or {})})
-    sources = _table_sources_from_entries(document_key, numbers, entries)
-    known_keys = document_known_keys(sources.values())
     cards = []
-    for number, source in sources.items():
-        table = assemble_table(source, known_keys)
-        if table is None:
-            continue
-        start_meta = _table_start_meta(table, raw_pieces_with_table(source, known_keys))
+    for number, table, raw_pieces, source in _assemble_document_tables(document_key):
+        start_meta = _table_start_meta(table, raw_pieces)
         text = card_text(
             table,
             document_title=start_meta.get("source"),
@@ -7636,6 +7675,15 @@ async def list_document_chunks(document_id: int):
 
     chunks = await asyncio.to_thread(_get_from_chroma)
     return {"document_id": document_id, "chunks": chunks}
+
+
+@app.get("/documents/{document_id}/tables")
+async def list_document_tables(document_id: int):
+    """
+    문서 하나의 표 목록(번호, 제목, 머리글, 시작 쪽, 행 수)을 조회한다. 같은 종류 문서의 다른 해 판에서 같은 표를 찾는 데 쓴다.
+    조각을 읽지 못하면 오류 대신 빈 목록과 reason을 준다.
+    """
+    return await asyncio.to_thread(_list_document_tables, document_id)
 
 
 @app.get("/documents/{document_id}/tables/{table_number}")
