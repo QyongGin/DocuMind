@@ -44,7 +44,7 @@ if [ -n "$SOURCE_DIR" ]; then
   source_mount=(-v "$(cd "$SOURCE_DIR" && pwd)":/src:ro -e SOURCE=/src)
 fi
 docker run --rm -i -v "$VOLUME":/work ${source_mount[@]+"${source_mount[@]}"} \
-  -v "$(cd "$dir" && pwd)":/recipe:ro \
+  -v "$(cd "${TEMPLATE_DIR:-$dir}" && pwd)":/recipe:ro \
   -e NAME="$NAME" -e HF_REPO="${HF_REPO:-}" -e HF_REVISION="${HF_REVISION:-}" -e QUANT="$QUANT" \
   --entrypoint bash "$LLAMA_CPP_IMAGE" -s <<'INNER'
 set -euo pipefail
@@ -64,7 +64,7 @@ PY
 fi
 du -sh "$src"
 # 넘겨줄 때 함께 둘 원본 파일(A.X의 LICENSE에는 Qwen 2.5 고지가 들어 있다)과 변환 확인용 설정.
-# 원본 저장소에 LICENSE 파일이 없는 모델은 모델 폴더(recipe.env 옆)에 라이선스 전문을 둔다
+# 원본 저장소에 LICENSE 파일이 없는 모델은 기반 모델 폴더(recipe.env 옆)에 라이선스 전문을 둔다
 license=$src/LICENSE
 [ -f "$license" ] || license=/recipe/LICENSE
 cp "$license" "$src/config.json" "$src/tokenizer_config.json" "$out/"
