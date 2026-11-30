@@ -34,15 +34,18 @@ public class FastApiClient {
     private final WebClient blockingWebClient;
     private final WebClient streamingWebClient;
     private final Duration responseTimeout;
+    private final Duration tableTimeout;
 
     public FastApiClient(
             @Qualifier("fastApiBlockingWebClient") WebClient blockingWebClient,
             @Qualifier("fastApiStreamingWebClient") WebClient streamingWebClient,
-            @Value("${fastapi.response-timeout:180s}") Duration responseTimeout
+            @Value("${fastapi.response-timeout:180s}") Duration responseTimeout,
+            @Value("${fastapi.table-timeout:10s}") Duration tableTimeout
     ) {
         this.blockingWebClient = blockingWebClient;
         this.streamingWebClient = streamingWebClient;
         this.responseTimeout = responseTimeout;
+        this.tableTimeout = tableTimeout;
     }
 
     // PDF 파일과 document_id를 FastAPI에 전송해 청킹·임베딩·저장을 요청
@@ -250,6 +253,38 @@ public class FastApiClient {
             throw new CustomException(ErrorCode.FASTAPI_TIMEOUT);
         } catch (RuntimeException e) {
             log.warn("FastAPI GET /documents/{}/chunks 호출 실패", documentId, e);
+            throw new CustomException(ErrorCode.FASTAPI_QUERY_FAILED);
+        }
+    }
+
+    /**
+     * 표 하나의 전체(머리글, 모든 행, 주석)를 FastAPI에서 조회한다.
+     * 답에 덧붙이는 조회라 답 생성보다 짧은 시간(fastapi.table-timeout)만 기다린다.
+     *
+     * @param documentId  문서 번호
+     * @param tableNumber 문서 안 표 번호
+     * @return 표 조회 결과. 표가 없으면 table이 null이고 reason에 이유가 있다
+     */
+    public FastApiDocumentTableResponse getDocumentTable(Long documentId, int tableNumber) {
+        try {
+            FastApiDocumentTableResponse response = blockingWebClient.get()
+                    .uri("/documents/{id}/tables/{number}", documentId, tableNumber)
+                    .retrieve()
+                    .bodyToMono(FastApiDocumentTableResponse.class)
+                    .block(tableTimeout);
+            return Objects.requireNonNull(response, "FastAPI /documents/{id}/tables/{number} 응답이 null입니다.");
+        } catch (WebClientResponseException.ServiceUnavailable e) {
+            log.warn("FastAPI GET /documents/{}/tables/{} 서비스 불가", documentId, tableNumber, e);
+            throw new CustomException(ErrorCode.FASTAPI_UNAVAILABLE);
+        } catch (WebClientRequestException e) {
+            log.warn("FastAPI GET /documents/{}/tables/{} 연결 실패", documentId, tableNumber, e);
+            throw new CustomException(ErrorCode.FASTAPI_CONNECTION_FAILED);
+        } catch (IllegalStateException e) {
+            // .block(Duration) 타임아웃 시 Reactor가 IllegalStateException을 던진다
+            log.warn("FastAPI GET /documents/{}/tables/{} 응답 타임아웃", documentId, tableNumber, e);
+            throw new CustomException(ErrorCode.FASTAPI_TIMEOUT);
+        } catch (RuntimeException e) {
+            log.warn("FastAPI GET /documents/{}/tables/{} 호출 실패", documentId, tableNumber, e);
             throw new CustomException(ErrorCode.FASTAPI_QUERY_FAILED);
         }
     }

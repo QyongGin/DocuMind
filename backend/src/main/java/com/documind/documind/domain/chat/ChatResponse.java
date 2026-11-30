@@ -28,4 +28,7 @@ public class ChatResponse {
 
     // 답 글 속 링크와 그 자리. 화면은 이 자리를 누를 수 있는 링크로 보인다
     private List<AnswerLink> links;
+
+    // 답이 가리킨 근거에 든 표의 원본 전체. 없거나 조회에 실패하면 비어 있다
+    private List<AnswerTable> tables;
 }

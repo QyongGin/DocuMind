@@ -28,6 +28,8 @@ fastapi:
   # FastAPI 일반 응답을 메모리에 모으는 한도(WebClient 기본 256KB). 가장 큰 문서의 청크 목록 응답이 약 1~1.5MB라
   # (안전진단 보고서 739청크, 청크 글만 약 1MB, 이슈 #149) 10배 여유를 둔다. 스트리밍 응답에는 쓰지 않는다
   max-in-memory-size: ${FASTAPI_MAX_IN_MEMORY_SIZE:16MB}
+  # 답에 붙일 표 하나를 조회하는 타임아웃. 넘으면 표 없이 답한다
+  table-timeout: ${FASTAPI_TABLE_TIMEOUT:10s}
   # SSE 스트리밍 응답 타임아웃. 기본 5분, 더 긴 답변이 필요하면 환경변수 FASTAPI_STREAM_TIMEOUT으로 조정
   stream-timeout: ${FASTAPI_STREAM_TIMEOUT:5m}
 
@@ -46,6 +48,10 @@ chat:
     retry-hint: ${CHAT_RETRY_HINT:학과, 학년도, 학기를 넣어 다시 질문하기}
     contact-label: ${CHAT_CONTACT_LABEL:교내 전화번호 안내}
     contact-url: ${CHAT_CONTACT_URL:https://www.inhatc.ac.kr/kr/166/subview.do}
+    # 모델이 학습으로 쓰는 표 안내 문장. 화면용 답에 이 문장이 있을 때만 답이 가리킨 근거에 든 표의 원본을 붙인다
+    table-pointer-sentence: ${CHAT_TABLE_POINTER_SENTENCE:아래 표에서 확인하세요.}
+    # 답 하나에 붙이는 표의 최대 개수. 0이면 붙이지 않는다
+    max-tables: ${CHAT_MAX_TABLES:2}
   # SSE streamId 임시 저장 최대 건수. 외부 gateway/IP rate limit과 함께 메모리 보호 장치로 사용한다.
   stream-session-max-entries: ${CHAT_STREAM_SESSION_MAX_ENTRIES:1000}
   # 처리 기록(ADR-0052): 답마다 프롬프트·단계별 시간·근거 후보 점수를 저장하고 보관 기간이 지나면 지운다

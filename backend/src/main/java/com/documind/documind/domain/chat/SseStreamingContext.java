@@ -30,6 +30,7 @@ class SseStreamingContext {
     private final ObjectMapper objectMapper;
     private final ChatStreamPersistenceService persistenceService;
     private final ScreenAnswerMaker screenAnswerMaker;
+    private final AnswerTableLoader answerTableLoader;
     private final SourceDocumentMetadataEnricher sourceDocumentMetadataEnricher;
     private final StringBuffer answerBuffer = new StringBuffer();
     // 흐르는 답에서 결론 앞의 확인 줄을 떼고(ADR-0050 변경 메모 2026-11-28), 그 글에서 출처 번호를 거른다(ADR-0051 결정 4).
@@ -39,6 +40,7 @@ class SseStreamingContext {
     private final Object persistenceLock = new Object();
     private boolean normallyCompleted;
     private boolean answerStored;
+    private volatile boolean clientGone;
     private volatile Disposable subscription;
 
     SseStreamingContext(
@@ -48,7 +50,8 @@ class SseStreamingContext {
             ObjectMapper objectMapper,
             ChatStreamPersistenceService persistenceService,
             SourceDocumentMetadataEnricher sourceDocumentMetadataEnricher,
-            ScreenAnswerMaker screenAnswerMaker
+            ScreenAnswerMaker screenAnswerMaker,
+            AnswerTableLoader answerTableLoader
     ) {
         this.emitter = emitter;
         this.messageId = messageId;
@@ -57,6 +60,7 @@ class SseStreamingContext {
         this.persistenceService = persistenceService;
         this.sourceDocumentMetadataEnricher = sourceDocumentMetadataEnricher;
         this.screenAnswerMaker = screenAnswerMaker;
+        this.answerTableLoader = answerTableLoader;
     }
 
     /**
@@ -106,6 +110,7 @@ class SseStreamingContext {
      * 클라이언트 연결 종료 시 FastAPI 구독을 취소하고 정상 완료 전이면 부분 답변을 저장한다.
      */
     void onClientDisconnect() {
+        clientGone = true;
         disposeSubscription();
         synchronized (persistenceLock) {
             String partialAnswer = currentAnswer();
@@ -138,6 +143,11 @@ class SseStreamingContext {
      * @param error upstream 스트림 오류
      */
     void onUpstreamError(Throwable error) {
+        if (isNormallyCompleted()) {
+            // 답을 저장하고 표를 조회하는 사이에 AI 서버 연결이 끊긴 것. 답은 이미 다 왔으므로 오류를 보내지 않는다
+            log.warn("답이 끝난 뒤의 FastAPI 스트리밍 오류. messageId={}", messageId, error);
+            return;
+        }
         log.error("FastAPI 스트리밍 오류", error);
         sendSafeErrorAndComplete(UPSTREAM_ERROR_CODE, UPSTREAM_ERROR_MESSAGE);
     }
@@ -162,7 +172,6 @@ class SseStreamingContext {
                 : currentAnswer();
         // 화면용 답(ADR-0051): 출처 번호를 지우고 참고한 문서·안내를 만들어 done 이벤트에 담는다. 화면은 흐른 글을 이 답으로 바꾼다
         ScreenAnswer screenAnswer = screenAnswerMaker.make(rawAnswer, enrichedSources);
-        String outboundJson = outboundDone(screenAnswer);
 
         synchronized (persistenceLock) {
             if (answerStored) {
@@ -176,8 +185,32 @@ class SseStreamingContext {
         saveTrace(node.get("trace"));
         // 확인 줄로 시작했는데 결론 줄머리가 오지 않은 답은 붙잡아 둔 원문을 끝에 흘린다. 화면은 곧 done의 답으로 바뀐다
         sendVisible(citationFilter.accept(workingLineFilter.flush()));
-        emitter.send(SseEmitter.event().data(outboundJson));
-        emitter.complete();
+        answerTableLoader.loadAsync(screenAnswer.tableRefs(), tables -> sendDone(screenAnswer, tables));
+    }
+
+    // 표가 있으면 조회 스레드에서, 없으면 스트림 스레드에서 불린다. 답은 이미 저장했으므로 보내다 실패해도 기록은 남는다
+    private void sendDone(ScreenAnswer screenAnswer, AnswerTables tables) {
+        if (clientGone) {
+            return;
+        }
+        try {
+            emitter.send(SseEmitter.event().data(outboundDone(screenAnswer, tables)));
+            emitter.complete();
+        } catch (JsonProcessingException e) {
+            log.error("SSE 완료 이벤트 직렬화 오류", e);
+            sendSafeErrorAndComplete(STREAM_ERROR_CODE, STREAM_ERROR_MESSAGE);
+        } catch (IOException e) {
+            handleEmitterSendFailure(e);
+        } catch (Exception e) {
+            log.error("SSE 완료 이벤트 처리 오류", e);
+            sendSafeErrorAndComplete(STREAM_ERROR_CODE, STREAM_ERROR_MESSAGE);
+        }
+    }
+
+    private boolean isNormallyCompleted() {
+        synchronized (persistenceLock) {
+            return normallyCompleted;
+        }
     }
 
     // 처리 기록(ADR-0052)은 답을 저장한 뒤 따로 저장한다. 실패해도 사용자에게 가는 답에는 영향을 주지 않는다
@@ -201,7 +234,7 @@ class SseStreamingContext {
     }
 
     // 화면에 보낼 칸만 고른다. 검색 후보와 처리 기록(trace) 같은 내부 정보는 브라우저로 보내지 않는다(ADR-0052)
-    private String outboundDone(ScreenAnswer screenAnswer) throws JsonProcessingException {
+    private String outboundDone(ScreenAnswer screenAnswer, AnswerTables tables) throws JsonProcessingException {
         Map<String, Object> outbound = new LinkedHashMap<>();
         outbound.put("done", true);
         outbound.put("messageId", messageId);
@@ -209,6 +242,7 @@ class SseStreamingContext {
         outbound.put("references", screenAnswer.references());
         outbound.put("guidance", screenAnswer.guidance());
         outbound.put("links", screenAnswer.links());
+        outbound.put("tables", tables.tables());
         return objectMapper.writeValueAsString(outbound);
     }
 

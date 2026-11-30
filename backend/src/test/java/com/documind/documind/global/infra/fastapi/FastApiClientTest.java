@@ -41,7 +41,7 @@ class FastApiClientTest {
         webClient = WebClient.builder()
                 .baseUrl(baseUrl)
                 .build();
-        fastApiClient = new FastApiClient(webClient, webClient, Duration.ofSeconds(3));
+        fastApiClient = new FastApiClient(webClient, webClient, Duration.ofSeconds(3), Duration.ofSeconds(3));
     }
 
     @AfterEach
@@ -173,7 +173,7 @@ class FastApiClientTest {
 
     @Test
     void uploadDocumentWrapsTimeout() {
-        FastApiClient shortTimeoutClient = new FastApiClient(webClient, webClient, Duration.ofMillis(50));
+        FastApiClient shortTimeoutClient = new FastApiClient(webClient, webClient, Duration.ofMillis(50), Duration.ofMillis(50));
         server.createContext("/documents", exchange -> {
             sleep(300);
             sendJson(exchange, "{\"status\":\"success\",\"filename\":\"sample.pdf\",\"chunks\":3}");
@@ -207,7 +207,7 @@ class FastApiClientTest {
 
     @Test
     void queryWrapsTimeout() {
-        FastApiClient shortTimeoutClient = new FastApiClient(webClient, webClient, Duration.ofMillis(50));
+        FastApiClient shortTimeoutClient = new FastApiClient(webClient, webClient, Duration.ofMillis(50), Duration.ofMillis(50));
         server.createContext("/query", exchange -> {
             sleep(300);
             sendJson(exchange, "{\"answer\":\"답변\",\"sources\":[]}");
@@ -276,7 +276,7 @@ class FastApiClientTest {
         WebClient configured = config.fastApiBlockingWebClient(
                 baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(5), DataSize.ofMegabytes(16));
         List<FastApiDocumentChunkResponse> chunks =
-                new FastApiClient(configured, configured, Duration.ofSeconds(5)).listDocumentChunks(461L);
+                new FastApiClient(configured, configured, Duration.ofSeconds(5), Duration.ofSeconds(5)).listDocumentChunks(461L);
         assertEquals(400, chunks.size());
         assertEquals(399, chunks.get(399).getChunkIndex());
 
@@ -284,7 +284,47 @@ class FastApiClientTest {
         WebClient small = config.fastApiBlockingWebClient(
                 baseUrl, Duration.ofSeconds(1), Duration.ofSeconds(5), DataSize.ofKilobytes(256));
         assertThrows(CustomException.class,
-                () -> new FastApiClient(small, small, Duration.ofSeconds(5)).listDocumentChunks(461L));
+                () -> new FastApiClient(small, small, Duration.ofSeconds(5), Duration.ofSeconds(5)).listDocumentChunks(461L));
+    }
+
+    @Test
+    void getDocumentTableReadsTableAndIgnoresUnknownFields() throws IOException {
+        server.createContext("/documents/51/tables/1", exchange -> sendJson(exchange, """
+                {"document_id": 51, "table_number": 1, "reason": null, "새 칸": 1, "table": {
+                 "title": "Ⅰ. 등록금 > 1. 계열별 등록금", "source": "2027학년도 가나대학 등록금 안내.pdf", "academic_year": 2027,
+                 "posted_at": "2027-01-15", "page_start": 2, "page_end": null, "shape": "raw",
+                 "header": ["|계열|등록금|", "|---|---|"], "lines": ["|계열|등록금|", "|---|---|", "|공학|380만원|"],
+                 "notes": ["※ 입학금 별도"]}}"""));
+        server.createContext("/documents/51/tables/2", exchange -> sendJson(exchange,
+                "{\"document_id\": 51, \"table_number\": 2, \"table\": null, \"reason\": \"table_not_found\"}"));
+
+        FastApiDocumentTableResponse found = fastApiClient.getDocumentTable(51L, 1);
+        FastApiDocumentTableResponse missing = fastApiClient.getDocumentTable(51L, 2);
+
+        assertEquals(new FastApiDocumentTableResponse(51L, 1, new FastApiDocumentTableResponse.Table(
+                "Ⅰ. 등록금 > 1. 계열별 등록금", 2027, "raw", List.of("|계열|등록금|", "|---|---|"),
+                List.of("|계열|등록금|", "|---|---|", "|공학|380만원|"), List.of("※ 입학금 별도")), null), found);
+        assertEquals("table_not_found", missing.reason());
+        assertTrue(missing.table() == null);
+    }
+
+    @Test
+    void getDocumentTableMapsFailuresAndUsesTableTimeout() {
+        server.createContext("/documents/51/tables/1", exchange -> sendJson(exchange, 500, "{}"));
+        server.createContext("/documents/51/tables/2", exchange -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            sendJson(exchange, "{}");
+        });
+        FastApiClient shortTable = new FastApiClient(webClient, webClient, Duration.ofSeconds(3), Duration.ofMillis(50));
+
+        assertEquals(ErrorCode.FASTAPI_QUERY_FAILED,
+                assertThrows(CustomException.class, () -> fastApiClient.getDocumentTable(51L, 1)).getErrorCode());
+        assertEquals(ErrorCode.FASTAPI_TIMEOUT,
+                assertThrows(CustomException.class, () -> shortTable.getDocumentTable(51L, 2)).getErrorCode());
     }
 
     private void sendJson(HttpExchange exchange, String body) throws IOException {
