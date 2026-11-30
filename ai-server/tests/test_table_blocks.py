@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import itertools
+import json
 from datetime import date
 
 import chromadb
 import pytest
+from fastapi.testclient import TestClient
 
 import main
 import table_blocks
@@ -566,3 +568,136 @@ def test_sources_unchanged_when_table_block_off(query_path, monkeypatch):
     prompt, sources, metrics = main._prepare_query(QUESTION, 2, None)
     assert [(source["document_id"], source["chunk_index"]) for source in sources] == [(DOC, 4), (DOC, 3)]
     assert prompt.count("[출처 ") == 2 and all("block" not in candidate for candidate in metrics["candidates"])
+
+
+# ---------------------------------------------------------------- 응답 출처의 표 번호(#292)
+
+
+def _source_tables(sources: list[dict]) -> list[tuple[str, int, list[int]]]:
+    return [(source["document_id"], source["chunk_index"], source["table_numbers"]) for source in sources]
+
+
+def test_source_table_numbers_when_table_block_on(query_path, monkeypatch):
+    # 청크 4의 블록에 표 1이 들어가고, 안내 페이지 블록에는 표가 없다
+    monkeypatch.setattr(main, "TABLE_BLOCK_FILL_ENABLED", True)
+    _, sources, _ = main._prepare_query(QUESTION, 2, None)
+    assert _source_tables(sources) == [(DOC, 4, [1]), ("40", 0, [])]
+
+
+def test_source_of_text_only_block_has_no_table_number(query_path, monkeypatch):
+    # 청크 3이 먼저면 표 1은 그 블록에 들어가고, 청크 4의 블록에는 표 밖 글만 남는다. 청크 4의 메타데이터에는 표 번호 1이 있지만
+    # 그 블록에는 표가 없으므로 빈 목록이다
+    docs, metas, ids = query_path.candidates([f"{DOC}_3", f"{DOC}_4"])
+    monkeypatch.setattr(main, "_query_vector_results", lambda vector, limit, include_vectors=False: {
+        "documents": [docs], "metadatas": [metas], "ids": [ids], "distances": [[0.1, 0.2]]})
+    _, sources, _ = main._prepare_query(QUESTION, 2, None)
+    assert metas[1]["table_numbers"] == [1]
+    assert _source_tables(sources) == [(DOC, 3, [1]), (DOC, 4, [])]
+
+
+def test_source_table_numbers_when_table_block_off(query_path, monkeypatch):
+    # 표 블록이 꺼지면 청크 메타데이터의 표 번호다(같은 표의 조각이면 출처마다 같은 번호)
+    monkeypatch.setattr(main, "TABLE_BLOCK_ENABLED", False)
+    _, sources, _ = main._prepare_query(QUESTION, 3, None)
+    assert _source_tables(sources) == [(DOC, 4, [1]), (DOC, 3, [1]), ("40", 0, [])]
+
+
+def test_source_keys_are_only_extended(query_path, monkeypatch):
+    # 백엔드가 쓰는 기존 칸은 그대로이고 table_numbers 하나만 늘었다
+    monkeypatch.setattr(main, "TABLE_BLOCK_ENABLED", False)
+    _, sources, _ = main._prepare_query(QUESTION, 1, None)
+    assert sources[0] == {
+        "document_id": DOC, "source": SOURCE, "page": 3, "page_start": 3, "page_end": 3, "chunk_index": 4,
+        "content": sources[0]["content"], **HEADERS, "table_numbers": [1],
+    }
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_query_and_stream_responses_carry_table_numbers(query_path, monkeypatch, enabled):
+    monkeypatch.setattr(main, "TABLE_BLOCK_ENABLED", enabled)
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            return "아래 표에서 확인하세요.\n\n[출처 1]"
+
+        async def astream(self, prompt):
+            for token in ("아래 표에서 ", "확인하세요.\n\n[출처 1]"):
+                yield token
+
+    monkeypatch.setattr(main, "llm", FakeLLM())
+    client = TestClient(main.app)
+    request = {"question": QUESTION, "top_k": 3}
+    expected = [(DOC, 4, [1]), ("40", 0, [])] if enabled else [(DOC, 4, [1]), (DOC, 3, [1]), ("40", 0, [])]
+    answer = client.post("/query", json=request).json()
+    assert _source_tables(answer["sources"]) == expected
+    events = [json.loads(line[len("data: "):]) for line in client.post("/query/stream", json=request).text.split("\n")
+              if line.startswith("data: ")]
+    assert events[-1]["done"] and events[-1]["sources"] == answer["sources"]
+
+
+def test_block_table_numbers_list_every_placed_table(store):
+    # 표가 둘 든 블록은 두 번호, 앞 블록에 이미 들어간 표는 뒤 블록에서 세지 않는다
+    store.add(3, CHUNK_3, [1], 2)
+    store.add(4, CHUNK_4, [1], 3)
+    store.add(7, CHUNK_7, [2, 3], 5)
+    result = store.build([f"{DOC}_3", f"{DOC}_7", f"{DOC}_4", "40_0"])
+    assert result.block_of == {f"{DOC}_3": 1, f"{DOC}_7": 2, f"{DOC}_4": 3, "40_0": 4}
+    assert result.table_numbers == {1: [1], 2: [2, 3], 3: [], 4: []}
+
+
+def test_reduced_table_is_counted_and_dropped_block_is_not(store):
+    # 「표 일부」로 줄인 표도 센다. 상한 때문에 뺀 블록은 목록에 없다
+    for index, text in enumerate(_big_table_chunks(25, 40, "가")):
+        store.add(index, text, [1], index + 1)
+    reduced = store.build(["31_12", "40_0"])
+    assert reduced.info["partial_tables"] == ["31:1"] and reduced.table_numbers == {1: [1], 2: []}
+
+    store.add_odl(0, _whole_filled_table(_big_table_chunks(25, 40, "나")), [2], 1)
+    dropped = store.build(["40_0", _odl_chunk_id(0)])
+    assert dropped.info["limit_dropped_chunk_ids"] == [_odl_chunk_id(0)] and dropped.table_numbers == {1: []}
+
+
+def test_table_cut_off_at_the_end_of_the_only_block_is_not_counted(store):
+    # 블록 하나의 끝 줄을 잘라 표가 남지 않으면 세지 않고, 머리글이라도 남으면 센다
+    store.add(3, "\n".join(f"가나대학 안내 {number}번째 글입니다." for number in range(2500)) + "\n" + CHUNK_3, [1], 2)
+    cut = store.build(["31_3"])
+    assert cut.info["truncated_lines"] is not None and "표:" not in cut.context
+    assert cut.table_numbers == {1: []}
+
+    store.add_odl(0, _whole_filled_table(_big_table_chunks(25, 40, "나")), [2], 1)
+    kept = store.build([_odl_chunk_id(0)])
+    assert kept.info["truncated_lines"] is not None and kept.table_numbers == {1: [2]}
+
+
+def test_table_number_follows_what_is_left_of_a_cut_block(store, monkeypatch):
+    # 상한을 조금씩 낮춰 블록 하나의 끝 줄을 한 줄씩 자른다. 표 줄이 하나라도 남은 때에만 표 번호가 있다
+    store.add(3, CHUNK_3, [1], 2)
+    full = store.build(["31_3"])
+    seen = set()
+    for limit in range(full.info["prompt_tokens"], 0, -3):
+        monkeypatch.setattr(main, "PROMPT_TOKEN_LIMIT", limit)
+        result = store.build(["31_3"])
+        if result.info["over_limit"]:
+            break
+        left = any(line.startswith("|") for line in result.context.split("\n"))
+        assert result.table_numbers == {1: [1] if left else []}, result.context
+        seen.add((left, "표:" in result.context.split("\n")))
+    assert seen == {(True, True), (False, True), (False, False)}
+
+
+@pytest.mark.parametrize("kept_lines, expected", [(0, []), (1, []), (2, [2]), (11, [2]), (12, [2, 3]), (13, [2, 3])])
+def test_table_numbers_within_kept_lines(kept_lines, expected):
+    # 본문 13줄: 표:(1) 표 2 세 줄(2~4) 표 아래 주석:(5) 주석(6) 내용:(7) 글 세 줄(8~10) 표:(11) 표 3 두 줄(12~13).
+    # 이름표만 남고 표 줄이 없으면 세지 않는다
+    block = table_blocks.PlannedBlock(table_blocks.Evidence("31_7", "", DOC, (2, 3)), 1, False, [
+        table_blocks.Segment(table_blocks.TABLE, ["|가|나|"] * 3, 2),
+        table_blocks.Segment(table_blocks.NOTE, ["※ 주석"], 2),
+        table_blocks.Segment(table_blocks.TEXT, ["글"] * 3),
+        table_blocks.Segment(table_blocks.TABLE, ["|다|라|"] * 2, 3),
+    ])
+    assert len(table_blocks.render_body(block, {}, {}).split("\n")) == 13
+    assert table_blocks.table_numbers_within(block, {}, {}, kept_lines) == expected
+    # 「표 일부」로 한 줄만 남긴 표 2: 표 3이 두 줄 앞당겨진다
+    partial = {(DOC, 2): {"partial": ["|가|나|"]}}
+    assert table_blocks.table_numbers_within(block, {(DOC, 2): "partial"}, partial, 10) == [2, 3]
+    assert table_blocks.table_numbers_within(block, {(DOC, 2): "partial"}, partial, 9) == [2]
