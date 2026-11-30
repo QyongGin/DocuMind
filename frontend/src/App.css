@@ -3559,6 +3559,111 @@ button:disabled {
   margin-left: 8px;
 }
 
+/* 640px 이하에서는 답 옆 아바타가 없으므로 답 아래 카드도 답 글과 같은 왼쪽 끝에서 시작한다 */
+@media (max-width: 640px) {
+  .source-card,
+  .feedback-bar {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* 답이 가리킨 근거에 든 표(docs/project/챗봇-답변-형식.md §2 '표를 함께 보일 때') */
+.answer-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.answer-table h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.answer-table__document {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 넓은 표는 이 안에서만 가로로 민다 */
+.answer-table__scroll {
+  overflow-x: auto;
+  border: 1px solid var(--chat-border);
+  border-radius: var(--radius-sm);
+}
+
+.answer-table__scroll:focus-visible {
+  outline: 2px solid var(--action-blue);
+  outline-offset: 2px;
+}
+
+.answer-table__scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.answer-table__scroll th,
+.answer-table__scroll td {
+  min-width: 64px;
+  max-width: 260px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--chat-border);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-line;
+  word-break: keep-all;
+  /* anywhere로 두면 칸이 낱말 가운데서 끊길 만큼 좁아진다 */
+  overflow-wrap: break-word;
+}
+
+.answer-table__scroll th + th,
+.answer-table__scroll td + td {
+  border-left: 1px solid var(--hairline-soft);
+}
+
+.answer-table__scroll tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.answer-table__scroll th {
+  background: var(--chat-subtle);
+  font-weight: 600;
+}
+
+.answer-table__toggle {
+  justify-self: start;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--canvas);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.answer-table__toggle:hover {
+  background: var(--chat-subtle);
+}
+
+.answer-table__notes {
+  margin: 0;
+  padding: 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+
 /* 관리자 개발자 정보(ADR-0050 결정 6, ADR-0052, docs/project/챗봇-답변-형식.md §4) */
 .dev-info {
   display: grid;
@@ -3618,6 +3723,12 @@ button:disabled {
   color: var(--ink-soft);
   font-size: 14px;
   line-height: 1.5;
+}
+
+.dev-info__tables {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .dev-info__candidates {

@@ -7,6 +7,7 @@ import { openChatStream } from '../../services/chatStream.js'
 import { getAuthProfile, hasAccessToken } from '../../services/authStorage.js'
 import { deleteChatSession, getChatSession, listChatSessions } from '../../services/chatHistoryApi.js'
 import { getSessionKey } from '../../utils/sessionKey.js'
+import { AnswerTables } from './AnswerTables.jsx'
 import { DevInfoPanel } from './DevInfoPanel.jsx'
 import { ReferenceList } from './ReferenceList.jsx'
 import { RefusalGuidance } from './RefusalGuidance.jsx'
@@ -209,6 +210,8 @@ function ChatPage() {
   const [guidance, setGuidance] = useState(null)
   // 답 속 링크와 그 자리. 흐르는 동안은 비어 있고 답이 끝나면 서버가 준다
   const [links, setLinks] = useState([])
+  // 답이 가리킨 근거에 든 표의 원본. 답이 끝나면 서버가 준다
+  const [tables, setTables] = useState([])
   const [isStreaming, setIsStreaming] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [feedback, setFeedback] = useState(null)
@@ -340,6 +343,7 @@ function ChatPage() {
       setReferences(Array.isArray(lastMessage.references) ? lastMessage.references : [])
       setGuidance(lastMessage.guidance ?? null)
       setLinks(Array.isArray(lastMessage.links) ? lastMessage.links : [])
+      setTables(Array.isArray(lastMessage.tables) ? lastMessage.tables : [])
       setFeedback(feedbackFromScore(lastMessage.feedbackScore))
     } catch (error) {
       setHistoryError(error.message)
@@ -442,6 +446,7 @@ function ChatPage() {
     setReferences([])
     setGuidance(null)
     setLinks([])
+    setTables([])
     setErrorMessage('')
     setFeedback(null)
     setFeedbackError('')
@@ -459,6 +464,7 @@ function ChatPage() {
         references: nextReferences,
         guidance: nextGuidance,
         links: nextLinks,
+        tables: nextTables,
       }) => {
         flushBufferedAnswerTokens()
         if (completedAnswer) {
@@ -468,6 +474,7 @@ function ChatPage() {
         setReferences(nextReferences)
         setGuidance(nextGuidance)
         setLinks(nextLinks)
+        setTables(nextTables)
         setIsStreaming(false)
         loadHistory()
       },
@@ -537,6 +544,7 @@ function ChatPage() {
     setReferences([])
     setGuidance(null)
     setLinks([])
+    setTables([])
     setErrorMessage('')
     setFeedback(null)
     setFeedbackError('')
@@ -562,6 +570,7 @@ function ChatPage() {
       setReferences([])
       setGuidance(null)
       setLinks([])
+    setTables([])
       setFeedback(null)
       setFeedbackError('')
       setErrorMessage('')
@@ -770,6 +779,7 @@ function ChatPage() {
                   </article>
                 </div>
 
+                <AnswerTables key={`tables-${messageId}`} tables={tables} />
                 <RefusalGuidance guidance={guidance} />
                 <ReferenceList references={references} />
 

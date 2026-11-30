@@ -19,6 +19,7 @@ npm run dev
 |---|---|---|
 | `VITE_API_BASE_URL` | `/api` | Spring Boot API reverse proxy 기준 URL |
 | `VITE_DEFAULT_TOP_K` | `3` | SSE 질의응답 검색 문서 수 기본값 |
+| `VITE_TABLE_PREVIEW_ROWS` | `10` | 답에 붙은 표를 접었을 때 보이는 행 수 |
 
 ## 구조
 
@@ -48,5 +49,6 @@ src/
 
 ```bash
 npm run lint
+npm test
 npm run build
 ```

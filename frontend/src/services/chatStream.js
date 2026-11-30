@@ -68,6 +68,7 @@ export function openChatStream({ question, sessionKey, topK, auth = false, onTok
               references: data.references ?? [],
               guidance: data.guidance ?? null,
               links: data.links ?? [],
+              tables: data.tables ?? [],
             })
             closeStream()
           } else if (data.error) {
