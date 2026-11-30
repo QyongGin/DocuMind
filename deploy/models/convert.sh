@@ -68,8 +68,30 @@ du -sh "$src"
 license=$src/LICENSE
 [ -f "$license" ] || license=/recipe/LICENSE
 cp "$license" "$src/config.json" "$src/tokenizer_config.json" "$out/"
+# 변환 이미지의 Transformers 4.57은 tokenizer_config.json의 extra_special_tokens가 목록이면(Transformers 5가 쓴 형식) 읽지 못한다.
+# 그런 원본만 나머지 파일을 링크한 자리에서 이 칸을 이름 붙은 형식으로 바꿔 읽힌다. 토큰 자체는 tokenizer.json에 그대로 있다
+staged=$(SRC="$src" python3 - <<'PY'
+import json
+import os
+import pathlib
+
+src = pathlib.Path(os.environ["SRC"])
+config = json.loads((src / "tokenizer_config.json").read_text(encoding="utf-8"))
+extra = config.get("extra_special_tokens")
+if isinstance(extra, list):
+    staged = pathlib.Path("/tmp/staged")
+    staged.mkdir()
+    for path in src.iterdir():
+        if path.is_file() and path.name != "tokenizer_config.json":
+            (staged / path.name).symlink_to(path)
+    config["extra_special_tokens"] = {f"extra_special_token_{number}": token for number, token in enumerate(extra)}
+    (staged / "tokenizer_config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    print(staged)
+PY
+)
+[ -z "$staged" ] || echo "extra_special_tokens를 이름 붙은 형식으로 바꿔 읽는다: $staged"
 # 아래 명령들은 표준 입력을 막는다: 이 스크립트 자체가 표준 입력으로 들어오고 있어, 읽으면 뒤 줄을 먹는다
-python3 /app/convert_hf_to_gguf.py "$src" --outtype bf16 --outfile "$out/$NAME-bf16.gguf" < /dev/null
+python3 /app/convert_hf_to_gguf.py "${staged:-$src}" --outtype bf16 --outfile "$out/$NAME-bf16.gguf" < /dev/null
 rm -rf "$out/hf"
 /app/llama-quantize "$out/$NAME-bf16.gguf" "$out/$NAME-$QUANT.gguf" "$QUANT" < /dev/null
 rm -f "$out/$NAME-bf16.gguf"
