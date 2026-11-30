@@ -1715,7 +1715,9 @@ def _apply_overlap(docs: list[Document]) -> list[Document]:
 # (PDF 로더는 source에 업로드 임시 파일 경로를 넣는다.)
 # 업로드 때 백엔드가 넘기는 문서 단위 메타데이터(문서 대장 정보·카테고리, #126). 청크마다 같은 값을 넣는다
 DOCUMENT_METADATA_KEYS = ("ledger_id", "source_url", "posted_at", "academic_year", "category_id", "category")
-INDEXER_OWNED_METADATA_KEYS = frozenset({"document_id", "source", "chunk_index", *DOCUMENT_METADATA_KEYS})
+# 검색 제외 문서 표시(#299). 이 문서는 표를 조회하는 source_blocks에만 있고 검색기가 읽는 컬렉션에는 없다
+SEARCH_EXCLUDED_METADATA_KEY = "search_excluded"
+INDEXER_OWNED_METADATA_KEYS = frozenset({"document_id", "source", "chunk_index", SEARCH_EXCLUDED_METADATA_KEY, *DOCUMENT_METADATA_KEYS})
 
 
 def _document_metadata_from_form(
@@ -1725,6 +1727,7 @@ def _document_metadata_from_form(
     academic_year: int | None = None,
     category_id: int | None = None,
     category: str | None = None,
+    search_excluded: bool = False,
 ) -> dict:
     """업로드 요청의 문서 단위 메타데이터에서 값이 있는 칸만 남긴다(Chroma 메타데이터는 None을 받지 않는다)."""
     values = {
@@ -1734,6 +1737,7 @@ def _document_metadata_from_form(
         "academic_year": academic_year,
         "category_id": category_id,
         "category": category,
+        SEARCH_EXCLUDED_METADATA_KEY: True if search_excluded else None,
     }
     return {
         key: value.strip() if isinstance(value, str) else value
@@ -2520,6 +2524,9 @@ def _store_document_chunks(
     """
     문서 청크를 batch embedding 후 ChromaDB에 batch 저장한다.
     청크별 HTTP 호출을 피하기 위해 EMBEDDING_BATCH_SIZE 단위로 묶어 처리한다.
+
+    검색 제외 문서(#299)는 source_blocks에만 저장한다. 벡터, BM25, 표 사실, 검색용 청크, 표 소개 글 검색은 모두 다른 컬렉션을
+    읽으므로, 질의 때 거르지 않아도 어느 검색에도 나오지 않는다. 임베딩도 하지 않는다.
     """
     index_docs, source_docs, retrieval_docs, page_match_elapsed, table_fact_count = _build_index_documents(
         final_docs,
@@ -2530,6 +2537,8 @@ def _store_document_chunks(
         loader_docs,
     )
     _apply_document_metadata([*index_docs, *source_docs, *retrieval_docs], document_metadata)
+    if (document_metadata or {}).get(SEARCH_EXCLUDED_METADATA_KEY):
+        return page_match_elapsed, 0.0, _store_search_excluded_document(source_docs, document_id), 0, 0, 0
     embedding_elapsed = 0.0
     chroma_elapsed = 0.0
     total_entries = len(index_docs)
@@ -2657,6 +2666,21 @@ def _store_document_chunks(
 
     _invalidate_query_caches()
     return page_match_elapsed, embedding_elapsed, chroma_elapsed, total_entries, table_fact_count, len(retrieval_docs)
+
+
+def _store_search_excluded_document(source_docs: list[Document], document_id: int) -> float:
+    """검색 제외 문서의 원문 조각을 source_blocks에 저장한다. 실패하면 저장한 것을 지운다. 걸린 초를 돌려준다."""
+    try:
+        elapsed = _store_source_blocks(source_docs)
+    except Exception:
+        logger.exception("[search_excluded] document_id=%s store failed", document_id)
+        try:
+            _delete_collection_entries_by_document_id(source_block_collection, document_id)
+        except Exception:
+            logger.exception("[upload_rollback_failed] document_id=%s", document_id)
+        raise
+    logger.info("[search_excluded] document_id=%s source_blocks=%s chroma_add=%.2fs", document_id, len(source_docs), elapsed)
+    return elapsed
 
 
 def _store_source_blocks(source_docs: list[Document]) -> float:
@@ -2956,12 +2980,16 @@ async def upload_document(
     academic_year: int | None = Form(None),
     category_id: int | None = Form(None),
     category: str | None = Form(None),
+    search_excluded: bool = Form(False),
 ):
+    """
+    문서 하나를 색인한다. search_excluded가 참이면 표 조회와 표 목록 조회만 되고 어느 검색에도 나오지 않는 문서로 넣는다(#299).
+    """
     _set_document_progress(document_id, 0, "upload", "파일 업로드를 준비하고 있습니다.")
     filename = file.filename or "upload"
     # 문서 대장 정보·카테고리(#126): 백엔드가 검사한 값을 받아 청크마다 메타데이터로 넣는다
     document_metadata = _document_metadata_from_form(
-        ledger_id, source_url, posted_at, academic_year, category_id, category
+        ledger_id, source_url, posted_at, academic_year, category_id, category, search_excluded
     )
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in ALLOWED_EXTENSIONS:
@@ -4984,11 +5012,14 @@ def _build_table_cards(document_id: int | str) -> list[Document]:
     """문서 하나의 표마다 소개 글을 만든다. 재료는 source_blocks에 저장된 표 조각이라 이미 색인된 문서에도 쓸 수 있다.
 
     표 조각을 읽지 못하면 예외를 그대로 낸다(빈 목록으로 돌려주면 있던 소개 글을 지우게 된다).
+    검색 제외 문서(#299)는 소개 글을 만들지 않는다.
     """
     document_key = str(document_id)
     cards = []
     for number, table, raw_pieces, source in _assemble_document_tables(document_key):
         start_meta = _table_start_meta(table, raw_pieces)
+        if start_meta.get(SEARCH_EXCLUDED_METADATA_KEY):
+            continue
         text = card_text(
             table,
             document_title=start_meta.get("source"),
