@@ -52,7 +52,7 @@ def index(monkeypatch):
 @pytest.fixture
 def reranker(monkeypatch):
     """글마다 점수를 정한 가짜 재순위 서버. 정하지 않은 글은 0점이고, 요청 글을 남긴다."""
-    state = {"scores": {}, "requests": [], "error": None, "drop": False}
+    state = {"scores": {}, "requests": [], "error": None, "drop": False, "extra": False}
     monkeypatch.setattr(main, "RERANKER_URL", "http://reranker.test")
     monkeypatch.setattr(main, "RERANK_CANDIDATES", 20)
 
@@ -71,6 +71,7 @@ def reranker(monkeypatch):
         if state["error"]:
             raise state["error"]
         items = [{"index": i, "score": state["scores"].get(text, 0.0)} for i, text in enumerate(json["texts"])]
+        items += [{"index": len(items), "score": 1.0}] if state["extra"] else []
         return Response(items[:-1] if state["drop"] else list(reversed(items)))
 
     monkeypatch.setattr(main.httpx, "post", post)
@@ -139,6 +140,7 @@ def test_only_head_candidates_are_scored(index, reranker, monkeypatch):
     reranker["scores"] = {CLUB_CARD: 0.9}
     (_, _, new_ids), info = main._rerank_candidates("질문", docs, metas, ids)
     assert new_ids == ["51_1", "51_0", "51_2"] and set(info["scores"]) == {"51_0", "51_1"}
+    assert [entry["chunk_id"] for entry in info["inputs"]] == ["51_0", "51_1"] and titled(TEXT) not in sum(reranker["requests"], [])
 
 
 def test_same_text_is_sent_once_and_requests_are_split(index, reranker, monkeypatch):
@@ -151,7 +153,7 @@ def test_same_text_is_sent_once_and_requests_are_split(index, reranker, monkeypa
     assert new_ids == ["51_2", "51_9", "51_1", "51_0"]
 
 
-@pytest.mark.parametrize("problem", ["error", "drop"])
+@pytest.mark.parametrize("problem", ["error", "drop", "extra"])
 def test_failure_keeps_fused_order(index, reranker, problem):
     docs, metas, ids = index.candidates()
     reranker["scores"] = {titled(TEXT): 0.9}
@@ -190,6 +192,11 @@ def test_cards_are_the_same_as_the_table_card_index(index, monkeypatch):
     # 표 2의 본문에서 글이 가장 다양한 열은 전형이고 두 조각의 행이 모두 든다
     assert "행 이름: 농어촌, 재직자" in cards[2] and "행 이름: 기계과, 화학과" in cards[3]
     assert main._rerank_inputs([text], [meta]) == [[(None, titled(two)), (2, cards[2]), (3, cards[3])]]
+    # 후보 청크에는 표 2만 있어도 표 2의 다른 청크에 함께 든 표 3의 행을 본다
+    alone, alone_meta, _ = index.add(10, "|장애인|5|\n|---|---|\n|만학도|6|", [2], "모집")
+    main._invalidate_rerank_card_cache()
+    card = main._rerank_inputs([alone], [alone_meta])[0][1][1]
+    assert all(name in card for name in ("농어촌", "재직자", "만학도")) and "기계과" not in card
 
 
 def test_cards_are_read_once_until_the_index_changes(index, monkeypatch):
