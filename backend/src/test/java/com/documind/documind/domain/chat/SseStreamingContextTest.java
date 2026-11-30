@@ -1,6 +1,7 @@
 package com.documind.documind.domain.chat;
 
 import com.documind.documind.domain.document.Document;
+import com.documind.documind.domain.document.DocumentEdition;
 import com.documind.documind.domain.document.DocumentOrigin;
 import com.documind.documind.domain.document.DocumentRepository;
 import com.documind.documind.domain.document.DocumentSource;
@@ -8,6 +9,8 @@ import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentTableResponse;
+import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,8 +21,11 @@ import reactor.core.Disposable;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,7 +52,7 @@ class SseStreamingContextTest {
     private final FastApiClient fastApiClient = mock(FastApiClient.class);
     // 표 조회는 test가 정한 때에 돈다. 조회가 스트림 스레드를 막지 않는지 보기 위해서다
     private final List<Runnable> tableTasks = new ArrayList<>();
-    private final AnswerTableLoader answerTableLoader = new AnswerTableLoader(fastApiClient, tableTasks::add);
+    private final AnswerTableLoader answerTableLoader = new AnswerTableLoader(fastApiClient, documentRepository, 2, tableTasks::add);
 
     @Test
     @DisplayName("done 이벤트 수신 시 완성 답변을 저장하고 이후 연결 종료에서는 부분 답변을 저장하지 않음")
@@ -378,6 +384,36 @@ class SseStreamingContextTest {
     }
 
     @Test
+    @DisplayName("다른 해 판: 질문에 적힌 해의 표를 done 이벤트에 담고 참고한 문서도 그 판의 문서로 맞춘다")
+    void onToken_withEdition_usesQuestionYearAndMatchesReferences() throws Exception {
+        Document current = givenTableDocument();
+        Document past = tableDocument(4L, "가나대학 2026 등록금 안내", 2026);
+        when(documentRepository.findAllById(any())).thenAnswer(invocation -> {
+            Collection<?> ids = invocation.getArgument(0);
+            return List.of(current, past).stream().filter(document -> ids.contains(document.getId())).toList();
+        });
+        when(documentRepository.findAllByGroupKeyAndIsActiveTrueAndAcademicYearNotNullOrderByAcademicYearDescIdAsc("등록금"))
+                .thenReturn(List.of(current, past));
+        FastApiDocumentTablesResponse.Summary summary =
+                new FastApiDocumentTablesResponse.Summary(7, "", List.of("|계열|등록금|", "|---|---|"));
+        when(fastApiClient.getDocumentTables(any()))
+                .thenReturn(new FastApiDocumentTablesResponse(null, List.of(summary), null));
+        when(fastApiClient.getDocumentTable(any(), anyInt())).thenReturn(tableResponse());
+        SseStreamingContext context = createContext("2026학년도 등록금 얼마예요?");
+
+        context.onToken(DONE_WITH_TABLE);
+        tableTasks.forEach(Runnable::run);
+
+        verify(fastApiClient).getDocumentTable(4L, 7);
+        ArgumentCaptor<SseEmitter.SseEventBuilder> sent = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
+        verify(emitter).send(sent.capture());
+        JsonNode done = objectMapper.readTree(dataOf(sent.getValue()).replaceFirst("^data:", "").strip());
+        assertEquals("가나대학 2026 등록금 안내", done.at("/references/0/title").asText());
+        assertEquals(1, done.get("references").size());
+        assertEquals(2, done.at("/tables/0/editions").size());
+    }
+
+    @Test
     @DisplayName("표 조회가 실패해도 표 없이 done 이벤트를 보낸다")
     void onToken_whenTableLookupFails_sendsDoneWithoutTable() throws Exception {
         givenTableDocument();
@@ -410,12 +446,20 @@ class SseStreamingContextTest {
         verify(persistenceService, never()).savePartialAnswer(any(), any());
     }
 
-    private void givenTableDocument() {
-        Document document = Document.create(null, null, "f-5", "등록금.pdf", 10L, "application/pdf",
-                DocumentSource.EMPTY, null);
-        ReflectionTestUtils.setField(document, "id", 5L);
-        document.applyOrigin(new DocumentOrigin("www", "학교", "등록(13)", "가나대학 등록금 안내", null, null));
+    private Document givenTableDocument() {
+        Document document = tableDocument(5L, "가나대학 등록금 안내", 2027);
         when(documentRepository.findAllById(any())).thenReturn(List.of(document));
+        when(documentRepository.findByIdAndIsActiveTrue(5L)).thenReturn(Optional.of(document));
+        return document;
+    }
+
+    private static Document tableDocument(Long id, String title, int academicYear) {
+        Document document = Document.create(null, null, "f-" + id, "등록금.pdf", 10L, "application/pdf",
+                new DocumentSource(null, null, null, academicYear), null);
+        ReflectionTestUtils.setField(document, "id", id);
+        document.applyOrigin(new DocumentOrigin("www", "학교", "등록(13)", title, null, null));
+        document.applyEdition(new DocumentEdition("등록금", false));
+        return document;
     }
 
     private static FastApiDocumentTableResponse tableResponse() {
@@ -429,17 +473,22 @@ class SseStreamingContextTest {
     }
 
     private SseStreamingContext createContext() {
+        return createContext("가나대학 등록금 얼마예요?");
+    }
+
+    private SseStreamingContext createContext(String question) {
         when(sourceDocumentMetadataEnricher.enrich(any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         return new SseStreamingContext(
                 emitter,
                 MESSAGE_ID,
                 SESSION_ID,
+                question,
                 objectMapper,
                 persistenceService,
                 sourceDocumentMetadataEnricher,
                 new ScreenAnswerMaker(documentRepository, "학교 홈페이지 안내에서 찾지 못했습니다.",
-                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone", "아래 표에서 확인하세요.", 2),
+                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone", "아래 표에서 확인하세요."),
                 answerTableLoader
         );
     }

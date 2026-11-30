@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +15,7 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 모델 원문 답을 사용자 화면의 답으로 바꾼다(ADR-0050·0051, docs/project/챗봇-답변-형식.md §3).
@@ -48,7 +50,6 @@ public class ScreenAnswerMaker {
     private final String refusalSentence;
     private final RefusalGuidance refusalGuidance;
     private final String tablePointerSentence;
-    private final int maxTables;
 
     /**
      * @param documentRepository 참고한 문서의 게시 정보를 읽는다
@@ -57,20 +58,17 @@ public class ScreenAnswerMaker {
      * @param contactLabel       정해 둔 안내: 문의처 안내 이름
      * @param contactUrl         정해 둔 안내: 문의처 안내 주소
      * @param tablePointerSentence 모델이 학습으로 쓰는 표 안내 문장. 화면용 답에 이 문장이 있을 때만 표를 붙인다. 비어 있으면 붙이지 않는다
-     * @param maxTables          답 하나에 붙이는 표의 최대 개수. 0이면 붙이지 않는다
      */
     public ScreenAnswerMaker(DocumentRepository documentRepository,
                              @Value("${chat.answer.refusal-sentence}") String refusalSentence,
                              @Value("${chat.answer.retry-hint}") String retryHint,
                              @Value("${chat.answer.contact-label}") String contactLabel,
                              @Value("${chat.answer.contact-url}") String contactUrl,
-                             @Value("${chat.answer.table-pointer-sentence}") String tablePointerSentence,
-                             @Value("${chat.answer.max-tables}") int maxTables) {
+                             @Value("${chat.answer.table-pointer-sentence}") String tablePointerSentence) {
         this.documentRepository = documentRepository;
         this.refusalSentence = refusalSentence.strip();
         this.refusalGuidance = new RefusalGuidance(retryHint, contactLabel, contactUrl);
         this.tablePointerSentence = comparable(tablePointerSentence);
-        this.maxTables = maxTables;
     }
 
     /**
@@ -101,12 +99,14 @@ public class ScreenAnswerMaker {
         boolean workingLinesRemoved = conclusion.isPresent();
         if (text.equals(refusalSentence)) {
             return new ScreenAnswer(text, List.of(), refusalGuidance, List.copyOf(cited), findLinks(text),
-                    workingLinesRemoved, List.of());
+                    workingLinesRemoved, List.of(), List.of());
         }
         List<Map<String, Object>> citedSources = citedSources(cited, sources);
-        Map<Long, Document> documents = activeDocuments(citedSources);
+        Map<Long, Document> documents = activeDocuments(
+                citedSources.stream().flatMap(source -> documentId(source).stream()).distinct().toList());
         return new ScreenAnswer(text, references(documents), null, List.copyOf(cited), findLinks(text),
-                workingLinesRemoved, pointsToTable(text) ? tableRefs(citedSources, documents) : List.of());
+                workingLinesRemoved, pointsToTable(text) ? tableRefs(citedSources, documents) : List.of(),
+                List.copyOf(documents.keySet()));
     }
 
     // 출처 번호를 지우고 꺾쇠 친 링크를 푼 화면 글
@@ -147,10 +147,28 @@ public class ScreenAnswerMaker {
                 .toList();
     }
 
+    /**
+     * 인용한 해와 다른 해의 판을 보였으면 참고한 문서도 보인 판의 문서로 바꾼다(표와 출처의 해가 어긋나지 않게, #299).
+     *
+     * @param screenAnswer 화면용 답
+     * @param tables       답에 붙인 표
+     * @return 참고한 문서
+     */
+    public List<ReferenceDocument> references(ScreenAnswer screenAnswer, AnswerTables tables) {
+        Map<Long, Long> shown = tables.shownDocuments();
+        if (shown.isEmpty()) {
+            return screenAnswer.references();
+        }
+        List<Long> tableDocuments = tables.tables().stream().map(AnswerTable::documentId).toList();
+        // 인용한 문서의 다른 표를 그대로 보였으면 그 문서도 남긴다
+        return references(activeDocuments(screenAnswer.citedDocumentIds().stream()
+                .flatMap(id -> !shown.containsKey(id) ? Stream.of(id)
+                        : tableDocuments.contains(id) ? Stream.of(shown.get(id), id) : Stream.of(shown.get(id)))
+                .distinct().toList()));
+    }
+
     // 답이 쓴 근거의 문서(나온 순서). 지운 문서는 뺀다
-    private Map<Long, Document> activeDocuments(List<Map<String, Object>> citedSources) {
-        List<Long> documentIds = citedSources.stream()
-                .flatMap(source -> documentId(source).stream()).distinct().toList();
+    private Map<Long, Document> activeDocuments(Collection<Long> documentIds) {
         if (documentIds.isEmpty()) {
             return Map.of();
         }
@@ -187,9 +205,8 @@ public class ScreenAnswerMaker {
         return citedSources.stream()
                 .flatMap(source -> documentId(source).map(documents::get).stream()
                         .flatMap(document -> tableNumbers(source).stream()
-                                .map(number -> new TableRef(document.getId(), number, toReference(document).title()))))
+                                .map(number -> new TableRef(document.getId(), number))))
                 .distinct()
-                .limit(maxTables)
                 .toList();
     }
 
@@ -201,7 +218,8 @@ public class ScreenAnswerMaker {
         return numbers.stream().filter(Number.class::isInstance).map(number -> ((Number) number).intValue()).toList();
     }
 
-    private static ReferenceDocument toReference(Document document) {
+    // 문서 하나의 참고한 문서. 표가 든 문서의 제목과 원문 보기에도 쓴다
+    static ReferenceDocument toReference(Document document) {
         DocumentOrigin origin = document.getOrigin();
         boolean underPost = origin.parentTitle() != null;
         String title = underPost ? origin.parentTitle()

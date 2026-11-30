@@ -34,7 +34,7 @@ class ScreenAnswerMakerTest {
 
     private final DocumentRepository documentRepository = mock(DocumentRepository.class);
     private final ScreenAnswerMaker maker = new ScreenAnswerMaker(documentRepository, REFUSAL,
-            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), POINTER, 2);
+            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), POINTER);
 
     @Test
     @DisplayName("답이 있을 때: 출처 번호를 지우고 그 근거로 참고한 문서를 만든다")
@@ -228,7 +228,7 @@ class ScreenAnswerMakerTest {
 
         ScreenAnswer screen = maker.make("아래 표에서 확인하세요.\n\n[출처 2, 1]", sources);
 
-        assertEquals(List.of(new TableRef(2L, 7, "2027학년도 모집요강"), new TableRef(1L, 4, "2027학년도 등록금 안내")),
+        assertEquals(List.of(new TableRef(2L, 7), new TableRef(1L, 4)),
                 screen.tableRefs());
     }
 
@@ -282,43 +282,58 @@ class ScreenAnswerMakerTest {
     void noTableRefsWithBlankPointerSetting() {
         given(post(1L, "2027학년도 모집요강"));
         ScreenAnswerMaker blank = new ScreenAnswerMaker(documentRepository, REFUSAL, GUIDANCE.retryHint(),
-                GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), " . ", 2);
+                GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), " . ");
 
         assertEquals(List.of(), blank.make(POINTER + " [출처 1]", List.of(tableSource(1L, 7))).tableRefs());
     }
 
     @Test
-    @DisplayName("보여 줄 표: 같은 표는 한 번만, 다른 문서의 같은 번호는 따로 세고, 최대 개수까지만 고른다")
-    void tableRefsAreDistinctAndLimited() {
+    @DisplayName("보여 줄 표: 같은 표는 한 번만, 다른 문서의 같은 번호는 따로 센다")
+    void tableRefsAreDistinct() {
         given(post(1L, "모집요강"), post(2L, "등록금 안내"));
         // 저장한 JSON에는 숫자가 Long으로 올 수도 있다
         Map<String, Object> second = Map.of("document_id", 1, "table_numbers", List.of(7L, 8));
         List<Map<String, Object>> sources = List.of(tableSource(1L, 7), second, tableSource(2L, 7));
 
-        ScreenAnswer twice = maker.make("아래 표에서 확인하세요. [출처 1] [출처 1] [출처 2]", sources);
-        ScreenAnswer otherDocument = maker.make("아래 표에서 확인하세요. [출처 1, 3, 2]", sources);
+        ScreenAnswer twice = maker.make(POINTER + " [출처 1] [출처 1] [출처 2]", sources);
+        ScreenAnswer otherDocument = maker.make(POINTER + " [출처 1, 3, 2]", sources);
 
         assertEquals(List.of(7, 8), twice.tableRefs().stream().map(TableRef::tableNumber).toList());
-        assertEquals(List.of(1L, 2L), otherDocument.tableRefs().stream().map(TableRef::documentId).toList());
-        assertEquals(List.of(), maker(0).make("아래 표에서 확인하세요. [출처 1]", sources).tableRefs());
-        assertEquals(3, maker(5).make("아래 표에서 확인하세요. [출처 1, 2, 3]", sources).tableRefs().size());
+        assertEquals(List.of(1L, 2L, 1L), otherDocument.tableRefs().stream().map(TableRef::documentId).toList());
     }
 
     @Test
-    @DisplayName("보여 줄 표: 지운 문서의 표는 고르지 않고 최대 개수에도 세지 않는다")
+    @DisplayName("보여 줄 표: 지운 문서의 표는 고르지 않는다")
     void tableRefsSkipDeletedDocuments() {
         Document deleted = post(1L, "지운 모집요강");
         ReflectionTestUtils.setField(deleted, "isActive", false);
         given(deleted, post(2L, "모집요강"));
 
-        ScreenAnswer screen = maker(1).make("아래 표에서 확인하세요. [출처 1, 2]", List.of(tableSource(1L, 3), tableSource(2L, 7)));
+        ScreenAnswer screen = maker.make(POINTER + " [출처 1, 2]", List.of(tableSource(1L, 3), tableSource(2L, 7)));
 
-        assertEquals(List.of(new TableRef(2L, 7, "모집요강")), screen.tableRefs());
+        assertEquals(List.of(new TableRef(2L, 7)), screen.tableRefs());
+        assertEquals(List.of(2L), screen.citedDocumentIds());
     }
 
-    private ScreenAnswerMaker maker(int maxTables) {
-        return new ScreenAnswerMaker(documentRepository, REFUSAL, GUIDANCE.retryHint(), GUIDANCE.contactLabel(),
-                GUIDANCE.contactUrl(), POINTER, maxTables);
+    @Test
+    @DisplayName("참고한 문서: 다른 해 판을 보였으면 그 판의 문서로 바꾸고, 인용한 문서의 다른 표도 보였으면 그 문서를 남긴다")
+    void referencesFollowShownEdition() {
+        given(post(1L, "2025 모집요강"), post(2L, "휴학 안내"), post(3L, "2026 모집요강"));
+        ScreenAnswer screen = maker.make(POINTER + " [출처 1, 2]", List.of(tableSource(1L, 7), tableSource(2L)));
+
+        assertEquals(List.of("2025 모집요강", "휴학 안내"), titles(maker.references(screen, AnswerTables.EMPTY)));
+        assertEquals(List.of("2026 모집요강", "휴학 안내"),
+                titles(maker.references(screen, new AnswerTables(List.of(table(3L)), List.of(), Map.of(1L, 3L)))));
+        assertEquals(List.of("2026 모집요강", "2025 모집요강", "휴학 안내"),
+                titles(maker.references(screen, new AnswerTables(List.of(table(3L), table(1L)), List.of(), Map.of(1L, 3L)))));
+    }
+
+    private static List<String> titles(List<ReferenceDocument> references) {
+        return references.stream().map(ReferenceDocument::title).toList();
+    }
+
+    private static AnswerTable table(Long documentId) {
+        return new AnswerTable(documentId, 1, "표", "문서", 2026, "raw", List.of(), List.of(), List.of(), null, List.of());
     }
 
     private static Document post(Long id, String title) {

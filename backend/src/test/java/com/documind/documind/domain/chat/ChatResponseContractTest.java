@@ -87,4 +87,11 @@ class ChatResponseContractTest {
                 .andExpect(jsonPath("$.data.messages[0].links[0].url", is("https://www.ganada.ac.kr/form")))
                 .andExpect(jsonPath("$.data.messages[0].sources").doesNotExist());
     }
+
+    @Test
+    @DisplayName("답의 표 바꾸기 API는 로그인 없이 부를 수 있고, 내 답이 아니면 404다")
+    void answerTable_isOpenButOwned() throws Exception {
+        mockMvc.perform(get("/api/chat/messages/1/tables/2/3").header("X-Session-Key", "someone"))
+                .andExpect(status().isNotFound());
+    }
 }

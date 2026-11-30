@@ -266,27 +266,43 @@ public class FastApiClient {
      * @return 표 조회 결과. 표가 없으면 table이 null이고 reason에 이유가 있다
      */
     public FastApiDocumentTableResponse getDocumentTable(Long documentId, int tableNumber) {
+        return getWithinTableTimeout(FastApiDocumentTableResponse.class, "/documents/{id}/tables/{number}",
+                documentId, tableNumber);
+    }
+
+    // 답에 붙일 표 조회. 실패를 다른 조회와 같은 ErrorCode로 바꾼다
+    private <T> T getWithinTableTimeout(Class<T> type, String uri, Object... variables) {
         try {
-            FastApiDocumentTableResponse response = blockingWebClient.get()
-                    .uri("/documents/{id}/tables/{number}", documentId, tableNumber)
+            T response = blockingWebClient.get()
+                    .uri(uri, variables)
                     .retrieve()
-                    .bodyToMono(FastApiDocumentTableResponse.class)
+                    .bodyToMono(type)
                     .block(tableTimeout);
-            return Objects.requireNonNull(response, "FastAPI /documents/{id}/tables/{number} 응답이 null입니다.");
+            return Objects.requireNonNull(response, () -> "FastAPI " + uri + " 응답이 null입니다.");
         } catch (WebClientResponseException.ServiceUnavailable e) {
-            log.warn("FastAPI GET /documents/{}/tables/{} 서비스 불가", documentId, tableNumber, e);
+            log.warn("FastAPI GET {} 서비스 불가. variables={}", uri, variables, e);
             throw new CustomException(ErrorCode.FASTAPI_UNAVAILABLE);
         } catch (WebClientRequestException e) {
-            log.warn("FastAPI GET /documents/{}/tables/{} 연결 실패", documentId, tableNumber, e);
+            log.warn("FastAPI GET {} 연결 실패. variables={}", uri, variables, e);
             throw new CustomException(ErrorCode.FASTAPI_CONNECTION_FAILED);
         } catch (IllegalStateException e) {
             // .block(Duration) 타임아웃 시 Reactor가 IllegalStateException을 던진다
-            log.warn("FastAPI GET /documents/{}/tables/{} 응답 타임아웃", documentId, tableNumber, e);
+            log.warn("FastAPI GET {} 응답 타임아웃. variables={}", uri, variables, e);
             throw new CustomException(ErrorCode.FASTAPI_TIMEOUT);
         } catch (RuntimeException e) {
-            log.warn("FastAPI GET /documents/{}/tables/{} 호출 실패", documentId, tableNumber, e);
+            log.warn("FastAPI GET {} 호출 실패. variables={}", uri, variables, e);
             throw new CustomException(ErrorCode.FASTAPI_QUERY_FAILED);
         }
+    }
+
+    /**
+     * 문서의 표 목록(번호, 제목, 머리글)을 FastAPI에서 조회한다. 같은 종류 문서의 다른 해 판에서 같은 표를 찾는 데 쓴다.
+     *
+     * @param documentId 문서 번호
+     * @return 표 목록. 읽지 못했으면 reason에 이유가 있다
+     */
+    public FastApiDocumentTablesResponse getDocumentTables(Long documentId) {
+        return getWithinTableTimeout(FastApiDocumentTablesResponse.class, "/documents/{id}/tables", documentId);
     }
 
     /**
