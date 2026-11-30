@@ -9,6 +9,7 @@ from ollama import Client
 from pydantic import BaseModel, Field
 import chromadb
 import httpx
+import numpy as np
 import tempfile
 import os
 import re
@@ -50,6 +51,7 @@ from prompt_dates import (
 )
 from prompt_tokens import load_prompt_token_counter, nfc as nfc_prompt
 from table_blocks import (
+    AssembledTable,
     Evidence as TableBlockEvidence,
     OdlPiece,
     RawPiece,
@@ -61,6 +63,7 @@ from table_blocks import (
     render_body as render_table_block_body,
     table_numbers_within,
 )
+from table_cards import card_text
 from table_numbering import (
     TABLE_NUMBERS_METADATA_KEY,
     ChunkText,
@@ -226,6 +229,17 @@ TABLE_BLOCK_ENABLED = _env_bool("AI_TABLE_BLOCK_ENABLED", False)
 TABLE_BLOCK_FILL_ENABLED = _env_bool("AI_TABLE_BLOCK_FILL_ENABLED", False)
 # 검색에 표 사실 청크를 쓴다(어휘 표 사실 검색과 벡터 검색의 표 사실 결과). 끄면 원문 청크·검색 청크만 후보가 된다
 TABLE_FACT_RETRIEVAL_ENABLED = _env_bool("AI_TABLE_FACT_RETRIEVAL_ENABLED", True)
+# 표 소개 글 검색: 표마다 만든 소개 글을 BM25와 벡터로 찾고, 그 앞 순위를 지금 검색의 표 순위와 순위 융합해 표 후보 순위를 낸다.
+# 프롬프트와 근거는 바꾸지 않고 기록과 응답의 table_candidates에만 쓴다. 기본은 꺼짐이고, 꺼져 있으면 업로드도 소개 글을 만들지 않는다
+TABLE_CARD_SEARCH_ENABLED = _env_bool("AI_TABLE_CARD_SEARCH_ENABLED", False)
+# 소개 글에 행 이름 목록을 넣는다. 바꾸면 POST /table-cards/rebuild로 소개 글을 다시 만들어야 한다
+TABLE_CARD_ROW_NAMES_ENABLED = _env_bool("AI_TABLE_CARD_ROW_NAMES_ENABLED", False)
+# 지금 검색의 표 순위와 합칠 소개 글 검색의 앞 순위 수
+TABLE_CARD_TOP_K = _env_int("AI_TABLE_CARD_TOP_K", 3)
+# 소개 글은 모두 메모리에 두고 견준다. 이 수를 넘으면(2,560차원 벡터로 약 100MB) 검색하지 않고 기록에 이유를 남긴다
+TABLE_CARD_INDEX_MAX_ENTRIES = 10000
+TABLE_CARD_LOAD_PAGE_SIZE = 200  # 벡터까지 함께 받으므로 다른 조회보다 작게 나눠 받는다
+TABLE_CARD_RECORD_LIMIT = 50  # 검색 단계 기록에 남기는 소개 글 검색 순위 수
 SERVICE_TIMEZONE = ZoneInfo("Asia/Seoul")
 # 평가 전용 제외 목록이 있을 때 벡터 검색을 늘려 받는 상한. 빼고 남은 후보가 검색 개수에 못 미치면 두 배씩 늘린다
 VECTOR_EXCLUSION_MAX_RESULTS = _env_int("AI_VECTOR_EXCLUSION_MAX_RESULTS", 400)
@@ -268,6 +282,8 @@ else:
 DOCUMENT_COLLECTION_NAME = "documents"
 SOURCE_BLOCK_COLLECTION_NAME = "source_blocks"
 RETRIEVAL_CHUNK_COLLECTION_NAME = "retrieval_chunks"
+TABLE_CARD_COLLECTION_NAME = "table_cards"
+TABLE_CARD_CHUNK_IDS_METADATA_KEY = "table_card_chunk_ids"  # 소개 글을 만든 표 조각의 청크 id
 OPENDATALOADER_JSON_TABLE_FACT_SOURCE = "opendataloader_json"
 OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET = 1_000_000
 OPENDATALOADER_JSON_RUNTIME_TABLE_FACT_METADATA_KEYS = (
@@ -296,11 +312,13 @@ OPENDATALOADER_JSON_RUNTIME_TABLE_FACT_METADATA_KEYS = (
 collection = client.get_or_create_collection(DOCUMENT_COLLECTION_NAME)
 source_block_collection = client.get_or_create_collection(SOURCE_BLOCK_COLLECTION_NAME)
 retrieval_chunk_collection = client.get_or_create_collection(RETRIEVAL_CHUNK_COLLECTION_NAME)
+table_card_collection = client.get_or_create_collection(TABLE_CARD_COLLECTION_NAME)
 
 _progress_lock = Lock()
 _kiwi_lock = Lock()
 _bm25_index_lock = Lock()
 _table_fact_cache_lock = Lock()
+_table_card_index_lock = Lock()
 # 임베딩 요청을 한 줄로 세워, 질문 임베딩 직전에 Ollama가 마지막으로 계산한 글을 알 수 있게 한다(_embed_query).
 _embedding_lock = Lock()
 _last_embedded_text: str | None = None
@@ -309,6 +327,7 @@ EMBEDDING_CACHE_RESET_TEXTS = ("∎", "∴")
 _kiwi_analyzer = None
 _bm25_sparse_index = None
 _table_fact_cache = None
+_table_card_index = None
 _document_progress: dict[int, dict] = {}
 
 logger.info(
@@ -2600,7 +2619,21 @@ def _store_document_chunks(
             retrieval_embedding_elapsed,
             retrieval_chroma_elapsed,
         )
+        if TABLE_CARD_SEARCH_ENABLED:
+            # 방금 저장한 source_blocks의 표 조각으로 만든다(다시 만들기와 같은 길). 실패하면 업로드 전체를 되돌린다
+            table_card_start = time.perf_counter()
+            stored_table_cards, _ = _store_table_cards(document_id)
+            table_card_elapsed = time.perf_counter() - table_card_start
+            embedding_elapsed += table_card_elapsed
+            logger.info(
+                "[table_cards] document_id=%s entries=%s collection=%s total=%.2fs",
+                document_id,
+                stored_table_cards,
+                TABLE_CARD_COLLECTION_NAME,
+                table_card_elapsed,
+            )
     except Exception:
+        _delete_table_cards(document_id)
         try:
             deleted_chunks, deleted_source_blocks, deleted_retrieval_chunks, source_blocks_delete_error, retrieval_chunks_delete_error = _delete_document_chroma_entries(
                 document_id,
@@ -3010,6 +3043,11 @@ class QueryRequest(BaseModel):
     # 처리 기록(ADR-0052): 답 끝에 프롬프트·단계별 걸린 초·근거 후보별 검색 점수·모델 설정을 trace로 함께 돌려준다.
     # 백엔드가 답마다 저장해 관리자 개발자 모드에서 본다. /query와 /query/stream 모두 있다. 평가 실행기는 보내지 않는다.
     include_trace: bool = False
+
+
+class TableCardRebuildRequest(BaseModel):
+    """표 소개 글 다시 만들기(관리용). document_ids를 보내지 않으면 색인된 모든 문서를 다시 만든다."""
+    document_ids: list[int] | None = None
 
 
 class RagTraceRequest(BaseModel):
@@ -3461,11 +3499,11 @@ def _score_table_fact_for_question(fact: str, question: str, allow_cost_subject_
 
 def _get_collection_entries_paged(
     chroma_collection,
-    where: dict,
+    where: dict | None,
     include: list[str],
     max_entries: int | None = None,
 ) -> dict:
-    """where에 맞는 항목을 CHROMA_GET_PAGE_SIZE씩 나눠 가져온다. max_entries가 있으면 그 수까지만 가져온다."""
+    """where에 맞는 항목(None이면 전부)을 CHROMA_GET_PAGE_SIZE씩 나눠 가져온다. max_entries가 있으면 그 수까지만 가져온다."""
     ids: list = []
     documents: list = []
     metadatas: list = []
@@ -3526,7 +3564,7 @@ class CandidateExclusion:
 
     세 검색기(벡터·BM25·표 사실)가 후보를 개수로 자르기 전에 이것으로 거른다. 운영 경로는 만들지 않는다.
     표 사실은 부모 청크(parent_chunk_id), 검색용 청크는 부모 원문 청크로도 본다 — 답이 든 원문 청크를 빼면
-    그 청크에서 나온 표 사실·검색용 청크도 함께 빠진다.
+    그 청크에서 나온 표 사실·검색용 청크도 함께 빠진다. 표 소개 글은 그 표의 조각 가운데 하나라도 뺀 청크면 빠진다.
     """
 
     ledger_ids: frozenset[str] = frozenset()
@@ -3545,7 +3583,8 @@ class CandidateExclusion:
             return True
         if not self.chunk_ids:
             return False
-        own = {str(chunk_id), str(meta.get("parent_chunk_id") or "").strip(), _retrieval_parent_chunk_id(meta)}
+        own = {str(chunk_id), str(meta.get("parent_chunk_id") or "").strip(), _retrieval_parent_chunk_id(meta),
+               *(meta.get(TABLE_CARD_CHUNK_IDS_METADATA_KEY) or ())}
         return bool(own & self.chunk_ids)
 
 
@@ -3752,9 +3791,10 @@ def _invalidate_bm25_sparse_index() -> None:
 
 
 def _invalidate_query_caches() -> None:
-    """문서 업로드/삭제 후 질의용 메모리 캐시(BM25 index, 표 사실)를 함께 무효화한다."""
+    """문서 업로드/삭제 후 질의용 메모리 캐시(BM25 index, 표 사실, 표 소개 글)를 함께 무효화한다."""
     _invalidate_bm25_sparse_index()
     _invalidate_table_fact_cache()
+    _invalidate_table_card_index()
 
 
 def _build_sparse_index_record(chunk_id: str, document: str, metadata: dict) -> SparseIndexRecord:
@@ -3792,20 +3832,32 @@ def _build_bm25_sparse_index() -> SparseSearchIndex:
         )
         return SparseSearchIndex(records=[], document_frequencies={}, postings={}, average_length=0.0)
 
+    sparse_index = _build_sparse_search_index(
+        (str(chunk_id), str(document), metadata or {})
+        for chunk_id, document, metadata in zip(
+            results.get("ids", []),
+            results.get("documents", []),
+            results.get("metadatas", []),
+        )
+        if (metadata or {}).get("chunk_role") != "table_fact"
+    )
+    logger.info(
+        "[query_bm25_index_built] raw_result_count=%s raw_records=%s terms=%s avg_length=%.2f",
+        raw_result_count,
+        len(sparse_index.records),
+        len(sparse_index.document_frequencies),
+        sparse_index.average_length,
+    )
+    return sparse_index
+
+
+def _build_sparse_search_index(entries) -> SparseSearchIndex:
+    """(id, 글, 메타데이터)들로 BM25 index를 만든다. 토큰이 없는 글은 뺀다. 원문 청크와 표 소개 글이 함께 쓴다."""
     records: list[SparseIndexRecord] = []
     document_frequencies: dict[str, int] = {}
     postings: dict[str, set[int]] = {}
-
-    for chunk_id, document, metadata in zip(
-        results.get("ids", []),
-        results.get("documents", []),
-        results.get("metadatas", []),
-    ):
-        metadata = metadata or {}
-        if metadata.get("chunk_role") == "table_fact":
-            continue
-
-        record = _build_sparse_index_record(str(chunk_id), str(document), metadata)
+    for entry_id, document, metadata in entries:
+        record = _build_sparse_index_record(entry_id, document, metadata)
         if record.document_length <= 0:
             continue
 
@@ -3816,13 +3868,6 @@ def _build_bm25_sparse_index() -> SparseSearchIndex:
             postings.setdefault(token, set()).add(record_index)
 
     average_length = sum(record.document_length for record in records) / len(records) if records else 0.0
-    logger.info(
-        "[query_bm25_index_built] raw_result_count=%s raw_records=%s terms=%s avg_length=%.2f",
-        raw_result_count,
-        len(records),
-        len(document_frequencies),
-        average_length,
-    )
     return SparseSearchIndex(records=records, document_frequencies=document_frequencies, postings=postings, average_length=average_length)
 
 
@@ -3856,6 +3901,29 @@ def _score_bm25_record(query_tokens: list[str], record: SparseIndexRecord, spars
     return score
 
 
+def _rank_sparse_records(
+    query_tokens: list[str],
+    sparse_index: SparseSearchIndex,
+    exclusion: CandidateExclusion | None = None,
+) -> list[tuple[float, SparseIndexRecord]]:
+    """BM25 점수가 있는 항목을 점수 순으로 모두 돌려준다(점수가 같으면 index 순서). exclusion은 평가 전용 제외 목록이다."""
+    candidate_indexes: set[int] = set()
+    for token in set(query_tokens):
+        candidate_indexes.update(sparse_index.postings.get(token, set()))
+
+    candidates: list[tuple[float, int, SparseIndexRecord]] = []
+    for position in candidate_indexes:
+        record = sparse_index.records[position]
+        if exclusion and exclusion.excludes(record.metadata, record.chunk_id):
+            continue
+        score = _score_bm25_record(query_tokens, record, sparse_index)
+        if score > 0:
+            candidates.append((score, position, record))
+
+    candidates.sort(key=lambda candidate: (-candidate[0], candidate[1]))
+    return [(score, record) for score, _, record in candidates]
+
+
 def _lookup_bm25_raw_chunk_candidates(
     analysis: QueryAnalysis,
     limit: int = 5,
@@ -3872,20 +3940,7 @@ def _lookup_bm25_raw_chunk_candidates(
         logger.exception("[query_bm25] failed")
         return []
 
-    candidate_indexes: set[int] = set()
-    for token in set(query_tokens):
-        candidate_indexes.update(sparse_index.postings.get(token, set()))
-
-    candidates: list[tuple[float, int, SparseIndexRecord]] = []
-    for position in candidate_indexes:
-        record = sparse_index.records[position]
-        if exclusion and exclusion.excludes(record.metadata, record.chunk_id):
-            continue
-        score = _score_bm25_record(query_tokens, record, sparse_index)
-        if score > 0:
-            candidates.append((score, position, record))
-
-    candidates.sort(key=lambda candidate: (-candidate[0], candidate[1]))
+    candidates = _rank_sparse_records(query_tokens, sparse_index, exclusion)
     selected = candidates[:limit]
     logger.info(
         "[query_bm25] query_tokens=%s intent=%s subject_terms=%s index_records=%s candidates=%s selected=%s top_score=%s",
@@ -3905,7 +3960,7 @@ def _lookup_bm25_raw_chunk_candidates(
             "document": record.document,
             "metadata": record.metadata,
         }
-        for index, (score, _, record) in enumerate(selected)
+        for index, (score, record) in enumerate(selected)
     ]
 
 
@@ -4777,7 +4832,12 @@ def _load_table_sources(document_id: str, numbers) -> dict[int, TableSource]:
     except Exception:
         logger.exception("[table_block] failed_to_load_table_pieces document_id=%s numbers=%s", document_id, wanted)
         return {}
-    sources = {number: TableSource(str(document_id), number) for number in wanted}
+    return _table_sources_from_entries(document_id, wanted, result)
+
+
+def _table_sources_from_entries(document_id: str, numbers, result: dict) -> dict[int, TableSource]:
+    """source_blocks에서 꺼낸 항목을 표 번호별 조각으로 나눈다. numbers에 없는 번호의 조각은 버린다."""
+    sources = {number: TableSource(str(document_id), number) for number in numbers}
     for piece_id, text, meta in zip(result.get("ids") or [], result.get("documents") or [], result.get("metadatas") or []):
         meta = meta or {}
         piece_numbers = _table_numbers_from_metadata(meta)
@@ -4802,6 +4862,19 @@ def _load_table_sources(document_id: str, numbers) -> dict[int, TableSource]:
             if number in sources:
                 sources[number].raw_pieces.append(raw_piece)
     return sources
+
+
+def _table_start_meta(table: AssembledTable, raw_pieces: list[RawPiece]) -> dict:
+    """표가 시작하는 조각의 색인 메타데이터.
+
+    표 원문 블록(odl)의 메타데이터에는 섹션 경로가 없다. 표가 시작하는 원문 청크에서 읽고, 원문 청크가 없을 때만 블록 것을 쓴다.
+    """
+    return (raw_pieces or table.odl_pieces)[0].meta
+
+
+def _table_title(start_meta: dict) -> str:
+    """표 제목(섹션 경로). 사용자에게 보이는 값이라 출처 응답과 같은 규칙으로 표 값처럼 보이는 header를 뺀다."""
+    return _format_header_path(_source_response_header_metadata(start_meta))
 
 
 def _lookup_table(document_id: int, table_number: int) -> dict:
@@ -4831,8 +4904,7 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
 
     raw_pieces = raw_pieces_with_table(source, known_keys)
     shape_pieces = table.odl_pieces if table.shape == "odl" else raw_pieces
-    # 표 원문 블록(odl)의 메타데이터에는 섹션 경로가 없다. 표가 시작하는 원문 청크에서 읽고, 원문 청크가 없을 때만 블록 것을 쓴다
-    first_meta = (raw_pieces or table.odl_pieces)[0].meta
+    first_meta = _table_start_meta(table, raw_pieces)
     pages = [
         page for piece in shape_pieces for page in (
             _metadata_int(piece.meta.get("page_start") or piece.meta.get("page")),
@@ -4840,8 +4912,7 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
         ) if page is not None
     ]
     return respond({
-        # 사용자에게 보이는 값이라 출처 응답과 같은 규칙으로 표 값처럼 보이는 header를 뺀다
-        "title": _format_header_path(_source_response_header_metadata(first_meta)),
+        "title": _table_title(first_meta),
         "source": first_meta.get("source", ""),
         "academic_year": first_meta.get("academic_year"),
         "posted_at": first_meta.get("posted_at"),
@@ -4852,6 +4923,320 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
         "lines": table.full,
         "notes": table.notes,
     })
+
+
+def _table_card_id(document_id: object, table_number: int) -> str:
+    """표 소개 글의 Chroma id. 표(문서 번호, 표 번호)마다 하나다."""
+    return f"{document_id}_table_{table_number}_card"
+
+
+def _build_table_cards(document_id: int | str) -> list[Document]:
+    """문서 하나의 표마다 소개 글을 만든다. 재료는 source_blocks에 저장된 표 조각이라 이미 색인된 문서에도 쓸 수 있다.
+
+    표 조각을 읽지 못하면 예외를 그대로 낸다(빈 목록으로 돌려주면 있던 소개 글을 지우게 된다).
+    """
+    document_key = str(document_id)
+    entries = _get_collection_entries_paged(
+        source_block_collection,
+        where={"document_id": document_key},
+        include=["documents", "metadatas"],
+    )
+    numbers = sorted({number for meta in entries["metadatas"] for number in _table_numbers_from_metadata(meta or {})})
+    sources = _table_sources_from_entries(document_key, numbers, entries)
+    known_keys = document_known_keys(sources.values())
+    cards = []
+    for number, source in sources.items():
+        table = assemble_table(source, known_keys)
+        if table is None:
+            continue
+        start_meta = _table_start_meta(table, raw_pieces_with_table(source, known_keys))
+        text = card_text(
+            table,
+            document_title=start_meta.get("source"),
+            academic_year=start_meta.get("academic_year"),
+            table_title=_table_title(start_meta),
+            include_row_names=TABLE_CARD_ROW_NAMES_ENABLED,
+        )
+        chunk_ids = [f"{document_key}_{piece.chunk_index}" for piece in source.raw_pieces]
+        chunk_ids += [piece.chunk_id for piece in source.odl_pieces]
+        cards.append(Document(page_content=text, metadata={
+            **{key: start_meta[key] for key in DOCUMENT_METADATA_KEYS if key in start_meta},
+            "document_id": document_key,
+            "source": str(start_meta.get("source") or ""),
+            "chunk_role": "table_card",
+            "table_number": number,
+            "table_card_row_names": TABLE_CARD_ROW_NAMES_ENABLED,
+            TABLE_CARD_CHUNK_IDS_METADATA_KEY: sorted(set(chunk_ids)),
+        }))
+    return cards
+
+
+def _store_table_cards(document_id: int | str) -> tuple[int, int]:
+    """문서 하나의 표 소개 글을 만들어 저장하고, 이제 없는 표의 소개 글을 지운다. (저장한 수, 지운 수).
+
+    임베딩을 모두 만든 뒤에 저장하므로 임베딩이 실패하면 전에 있던 소개 글이 그대로 남는다.
+    """
+    cards = _build_table_cards(document_id)
+    ids = [_table_card_id(card.metadata["document_id"], card.metadata["table_number"]) for card in cards]
+    texts = [card.page_content for card in cards]
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), EMBEDDING_BATCH_SIZE):
+        batch_vectors, _ = _embed_texts(texts[start:start + EMBEDDING_BATCH_SIZE])
+        vectors.extend(batch_vectors)
+    existing = table_card_collection.get(where={"document_id": str(document_id)}, include=[]).get("ids") or []
+    stale = sorted(set(existing) - set(ids))
+    try:
+        for start in range(0, len(ids), EMBEDDING_BATCH_SIZE):
+            end = start + EMBEDDING_BATCH_SIZE
+            table_card_collection.upsert(
+                ids=ids[start:end],
+                embeddings=vectors[start:end],
+                documents=texts[start:end],
+                metadatas=[card.metadata for card in cards[start:end]],
+            )
+        if stale:
+            table_card_collection.delete(ids=stale)
+    finally:
+        _invalidate_table_card_index()
+    return len(ids), len(stale)
+
+
+def _delete_table_cards(document_id: int | str) -> tuple[int, str | None]:
+    """문서 하나의 표 소개 글을 지운다. 설정이 꺼져 있어도 전에 만든 것이 남지 않게 지운다. (지운 수, 실패 이유).
+
+    실패해도 예외를 내지 않는다. 문서 삭제가 보조 컬렉션 때문에 실패하면 백엔드의 문서 상태와 색인이 어긋난다.
+    """
+    try:
+        deleted = _delete_collection_entries_by_document_id(table_card_collection, document_id)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        logger.warning("[table_cards_delete_failed] document_id=%s error=%s", document_id, error, exc_info=True)
+        return 0, error
+    finally:
+        _invalidate_table_card_index()
+    return deleted, None
+
+
+def _rebuild_table_cards(document_ids: list[int] | None = None) -> dict:
+    """이미 색인된 문서의 표 소개 글을 다시 만든다. document_ids가 None이면 색인된 모든 문서이고, 색인에 없는 문서의 소개 글도 지운다.
+
+    한 문서가 실패해도 나머지를 계속하고 failed에 이유를 남긴다. 청크와 표 사실의 색인은 건드리지 않는다.
+    """
+    started = time.perf_counter()
+    if document_ids is None:
+        targets = _collection_document_ids(source_block_collection)
+        orphans = [key for key in _collection_document_ids(table_card_collection) if key not in set(targets)]
+    else:
+        targets = list(dict.fromkeys(str(document_id) for document_id in document_ids))
+        orphans = []
+    cards = removed = documents_with_cards = 0
+    failed: list[dict] = []
+    for document_key in targets:
+        try:
+            stored, stale = _store_table_cards(document_key)
+        except Exception as exc:
+            logger.exception("[table_cards_rebuild_failed] document_id=%s", document_key)
+            failed.append({"document_id": document_key, "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        cards += stored
+        removed += stale
+        documents_with_cards += bool(stored)
+    for document_key in orphans:
+        deleted, error = _delete_table_cards(document_key)
+        removed += deleted
+        if error:
+            failed.append({"document_id": document_key, "error": error})
+    elapsed = time.perf_counter() - started
+    logger.info(
+        "[table_cards_rebuild] documents=%s documents_with_cards=%s cards=%s removed=%s failed=%s row_names=%s total=%.2fs",
+        len(targets), documents_with_cards, cards, removed, len(failed), TABLE_CARD_ROW_NAMES_ENABLED, elapsed,
+    )
+    return {
+        "status": "partial" if failed else "success",
+        "documents": len(targets),
+        "documents_with_cards": documents_with_cards,
+        "cards": cards,
+        "removed_cards": removed,
+        "row_names": TABLE_CARD_ROW_NAMES_ENABLED,
+        "failed": failed,
+        "elapsed": _round_float(elapsed, 2),
+    }
+
+
+def _collection_document_ids(chroma_collection) -> list[str]:
+    """컬렉션에 든 문서 번호(글). 숫자 순서이고 숫자가 아닌 번호는 뒤에 둔다."""
+    metadatas = _get_collection_entries_paged(chroma_collection, where=None, include=["metadatas"])["metadatas"]
+    keys = {str((meta or {}).get("document_id") or "").strip() for meta in metadatas} - {""}
+    return sorted(keys, key=_document_sort_key)
+
+
+def _document_sort_key(document_id: str) -> tuple[int, int, str]:
+    return (0, int(document_id), "") if document_id.isdigit() else (1, 0, document_id)
+
+
+@dataclass(frozen=True)
+class TableCardIndex:
+    """메모리에 둔 표 소개 글 색인. ids, metadatas, vectors(길이 1로 맞춘 벡터)는 같은 순서(문서 번호, 표 번호)다."""
+
+    ids: list[str]
+    metadatas: list[dict]
+    vectors: np.ndarray
+    sparse: SparseSearchIndex
+    other_format: int  # 행 이름 설정이 지금과 다를 때 만든 소개 글 수
+
+
+def _invalidate_table_card_index() -> None:
+    """소개 글이 바뀌면 다음 질의에서 색인을 다시 읽도록 무효화한다."""
+    global _table_card_index
+    with _table_card_index_lock:
+        _table_card_index = None
+
+
+def _build_table_card_index() -> TableCardIndex:
+    """소개 글과 벡터를 Chroma에서 나눠 받아 메모리 색인을 만든다.
+
+    벡터를 모두 견주는 것은 순위 융합에 자르지 않은 두 순위를 쓰기 위해서다(표는 청크보다 훨씬 적다).
+    """
+    total = table_card_collection.count()
+    if total > TABLE_CARD_INDEX_MAX_ENTRIES:
+        raise RuntimeError(f"표 소개 글 {total}개가 메모리 색인 한도 {TABLE_CARD_INDEX_MAX_ENTRIES}개를 넘는다")
+    entries: list[tuple[str, str, dict, list[float]]] = []
+    for offset in range(0, total, TABLE_CARD_LOAD_PAGE_SIZE):
+        page = table_card_collection.get(
+            include=["documents", "metadatas", "embeddings"], limit=TABLE_CARD_LOAD_PAGE_SIZE, offset=offset,
+        )
+        entries += zip(map(str, page["ids"]), page["documents"], page["metadatas"], page["embeddings"])
+    # 저장 순서는 다시 만들면 바뀌므로, 점수가 같을 때의 순서가 흔들리지 않게 문서 번호와 표 번호로 세운다
+    entries.sort(key=lambda entry: (_document_sort_key(str(entry[2]["document_id"])), int(entry[2]["table_number"])))
+    vectors = np.array([entry[3] for entry in entries], dtype=np.float32) if entries else np.zeros((0, 0), dtype=np.float32)
+    if entries:
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        vectors = vectors / np.where(norms > 0, norms, 1.0)
+    metadatas = [dict(entry[2]) for entry in entries]
+    other_format = sum(bool(meta.get("table_card_row_names")) != TABLE_CARD_ROW_NAMES_ENABLED for meta in metadatas)
+    if not entries or other_format:
+        logger.warning(
+            "[table_card_index] entries=%s other_format=%s row_names=%s; POST /table-cards/rebuild로 소개 글을 다시 만들어야 한다",
+            len(entries), other_format, TABLE_CARD_ROW_NAMES_ENABLED,
+        )
+    return TableCardIndex(
+        ids=[entry[0] for entry in entries],
+        metadatas=metadatas,
+        vectors=vectors,
+        sparse=_build_sparse_search_index((entry[0], str(entry[1]), dict(entry[2])) for entry in entries),
+        other_format=other_format,
+    )
+
+
+def _get_table_card_index() -> TableCardIndex:
+    """소개 글 색인을 처음 쓸 때 한 번 만들어 둔다(BM25 index와 같은 방식)."""
+    global _table_card_index
+    with _table_card_index_lock:
+        if _table_card_index is None:
+            _table_card_index = _build_table_card_index()
+        return _table_card_index
+
+
+def _search_table_cards(
+    index: TableCardIndex,
+    question_vector: list[float],
+    query_tokens: list[str],
+    exclusion: CandidateExclusion | None = None,
+) -> list[dict]:
+    """소개 글을 BM25와 벡터로 찾아 순위 융합한 표 순위. 두 순위를 자르지 않고, 점수가 같으면 BM25가 앞선다."""
+    if not index.ids:
+        return []
+    bm25 = _rank_sparse_records(query_tokens, index.sparse, exclusion)
+    query = np.array(question_vector, dtype=np.float32)
+    similarities = index.vectors @ (query / (np.linalg.norm(query) or 1.0))
+    order = [int(position) for position in np.argsort(-similarities, kind="stable")
+             if not (exclusion and exclusion.excludes(index.metadatas[position], index.ids[position]))]
+    position_of = {card_id: position for position, card_id in enumerate(index.ids)}
+    bm25_rank = {record.chunk_id: (rank, score) for rank, (score, record) in enumerate(bm25, start=1)}
+    vector_rank = {index.ids[position]: rank for rank, position in enumerate(order, start=1)}
+    fused_ids = _fuse_reciprocal_rank([
+        ([""] * len(bm25), [{}] * len(bm25), [record.chunk_id for _, record in bm25]),
+        ([""] * len(order), [{}] * len(order), [index.ids[position] for position in order]),
+    ])[2]
+    results = []
+    for rank, card_id in enumerate(fused_ids, start=1):
+        meta = index.metadatas[position_of[card_id]]
+        keyword_rank, keyword_score = bm25_rank.get(card_id, (None, None))
+        results.append({
+            "rank": rank,
+            "document_id": str(meta["document_id"]),
+            "table_number": int(meta["table_number"]),
+            "bm25_rank": keyword_rank,
+            "bm25_score": _round_float(keyword_score, 4),
+            "vector_rank": vector_rank.get(card_id),
+            "vector_similarity": _round_float(similarities[position_of[card_id]], 4),
+        })
+    return results
+
+
+def _chunk_table_ranking(metadatas: list[dict], ids: list[str]) -> list[dict]:
+    """검색의 최종 근거를 표 단위로 줄 세운다. 같은 표의 조각이 여럿이면 처음 나온 자리 하나만 센다."""
+    ranking: dict[tuple[str, int], dict] = {}
+    for meta, chunk_id in zip(metadatas, ids):
+        document_id = str((meta or {}).get("document_id") or "").strip()
+        for number in _table_numbers_from_metadata(meta or {}):
+            if document_id and (document_id, number) not in ranking:
+                ranking[(document_id, number)] = {"rank": len(ranking) + 1, "document_id": document_id,
+                                                  "table_number": number, "chunk_id": str(chunk_id)}
+    return list(ranking.values())
+
+
+def _rank_table_candidates(
+    question_vector: list[float],
+    analysis: QueryAnalysis,
+    metadatas: list[dict],
+    ids: list[str],
+    exclusion: CandidateExclusion | None = None,
+) -> dict:
+    """지금 검색의 표 순위와 소개 글 검색의 앞 TABLE_CARD_TOP_K개를 순위 융합(k=RRF_K)한 표 후보 순위와 그 기록.
+
+    metadatas와 ids는 검색의 최종 근거다. 소개 글 검색이 실패하면 error에 이유를 남기고 지금 검색의 표 순위만으로 만든다
+    (답은 이 순위를 쓰지 않으므로 질의를 멈추지 않는다).
+    """
+    started = time.perf_counter()
+    card_ranking: list[dict] = []
+    index = error = None
+    try:
+        index = _get_table_card_index()
+        card_ranking = _search_table_cards(index, question_vector, analysis.tokens, exclusion)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        logger.exception("[table_card_search] failed")
+    chunk_ranking = _chunk_table_ranking(metadatas, ids)
+    key_of = lambda entry: (entry["document_id"], entry["table_number"])
+    lists = [chunk_ranking, card_ranking[:TABLE_CARD_TOP_K]]
+    tables = {str(key): key for entries in lists for key in map(key_of, entries)}
+    fused = _fuse_reciprocal_rank([
+        ([""] * len(entries), [{}] * len(entries), [str(key_of(entry)) for entry in entries]) for entries in lists
+    ])[2]
+    chunk_rank, card_rank = ({key_of(entry): entry["rank"] for entry in entries} for entries in lists)
+    candidates = []
+    for rank, name in enumerate(fused, start=1):
+        key = tables[name]
+        candidates.append({"rank": rank, "document_id": key[0], "table_number": key[1],
+                           "chunk_rank": chunk_rank.get(key), "card_rank": card_rank.get(key)})
+    return {
+        "top_k": TABLE_CARD_TOP_K,
+        "row_names": TABLE_CARD_ROW_NAMES_ENABLED,
+        "cards": len(index.ids) if index else None,
+        "cards_other_format": index.other_format if index else None,
+        "error": error,
+        "elapsed": _round_float(time.perf_counter() - started, 4),
+        "card_ranking": card_ranking[:TABLE_CARD_RECORD_LIMIT],
+        "chunk_ranking": chunk_ranking,
+        "candidates": candidates,
+    }
+
+
+def _table_candidate_response(table_cards: dict) -> list[dict]:
+    """질의 응답에 싣는 표 후보 목록."""
+    return [{key: candidate[key] for key in ("document_id", "table_number", "rank")}
+            for candidate in table_cards["candidates"]]
 
 
 def _table_block_evidence(doc: str, meta: dict, chunk_id: str) -> TableBlockEvidence:
@@ -6561,6 +6946,9 @@ def _trace_query_retrieval(
     ]
     for candidate in final_candidates:
         candidate["rerank_score"] = ordered.rerank["scores"].get(candidate["chunk_id"])
+    table_cards = (
+        _rank_table_candidates(question_vector, analysis, final_metadatas, final_ids) if TABLE_CARD_SEARCH_ENABLED else None
+    )
 
     logger.info(
         "[rag_trace] top_k=%s retrieval_limit=%s vector=%s retrieval_chunk_vector=%s legacy_vector=%s bm25=%s table_fact=%s final=%s context_chars=%s embed=%.2fs chroma=%.2fs total=%.2fs",
@@ -6613,6 +7001,7 @@ def _trace_query_retrieval(
             "table_fact_candidates": [_format_table_fact_candidate(candidate) for candidate in table_fact_candidates],
             "expanded_candidates": expanded_candidates,
             "final_candidates": final_candidates,
+            **({"table_cards": table_cards} if table_cards else {}),
         },
         "rerank": {key: value for key, value in ordered.rerank.items() if key != "scores"},
         "final_context": context,
@@ -6984,6 +7373,13 @@ def _prepare_query(
         for candidate in trace_values["candidates"]:
             candidate["block"] = table_block.block_of.get(candidate["chunk_id"])
         trace_values["prompt_tokens"] = table_block.info["prompt_tokens"]
+    if TABLE_CARD_SEARCH_ENABLED:
+        # 표 후보 순위: 기록과 응답에만 쓴다. 근거와 프롬프트는 위에서 이미 정해졌다
+        table_cards = _rank_table_candidates(question_vector, analysis, metadatas, ids, exclusion)
+        if eval_stages is not None:
+            eval_stages["table_cards"] = table_cards
+        trace_values["table_candidates"] = _table_candidate_response(table_cards)
+        trace_values["table_card_elapsed"] = table_cards["elapsed"]
 
     if not docs:
         prepare_elapsed = time.perf_counter() - prepare_start
@@ -7170,6 +7566,7 @@ async def delete_document(document_id: int):
         tolerate_source_block_errors=True,
         tolerate_retrieval_chunk_errors=True,
     )
+    deleted_table_cards, table_cards_delete_error = await asyncio.to_thread(_delete_table_cards, document_id)
     response = {
         "status": "success",
         "deleted_chunks": deleted_chunks,
@@ -7183,6 +7580,11 @@ async def delete_document(document_id: int):
     if retrieval_chunks_delete_error:
         warnings.append("retrieval_chunks_delete_failed")
         response["retrieval_chunks_delete_error"] = retrieval_chunks_delete_error
+    if TABLE_CARD_SEARCH_ENABLED or deleted_table_cards:
+        response["deleted_table_cards"] = deleted_table_cards
+    if table_cards_delete_error:
+        warnings.append("table_cards_delete_failed")
+        response["table_cards_delete_error"] = table_cards_delete_error
     if warnings:
         response["warning"] = ",".join(warnings)
     return response
@@ -7243,6 +7645,15 @@ async def get_document_table(document_id: int, table_number: int):
     표가 없거나 조각을 읽지 못하면 오류 대신 table이 null이고 reason에 이유를 담는다.
     """
     return await asyncio.to_thread(_lookup_table, document_id, table_number)
+
+
+@app.post("/table-cards/rebuild")
+async def rebuild_table_cards(request: TableCardRebuildRequest | None = None):
+    """
+    이미 색인된 문서의 표 소개 글을 다시 만든다(문서를 다시 올리지 않는다). 본문이 없으면 색인된 모든 문서다.
+    설정이 꺼져 있어도 부를 수 있어, 소개 글을 채운 뒤 AI_TABLE_CARD_SEARCH_ENABLED를 켤 수 있다.
+    """
+    return await asyncio.to_thread(_rebuild_table_cards, request.document_ids if request else None)
 
 
 @app.post("/debug/rag-trace")
@@ -7324,6 +7735,12 @@ def _model_settings() -> dict:
         "table_block_fill": TABLE_BLOCK_FILL_ENABLED,
         "table_fact_retrieval": TABLE_FACT_RETRIEVAL_ENABLED,
         "prompt_token_limit": PROMPT_TOKEN_LIMIT,
+        # 꺼져 있으면 기록이 그 전과 같도록 켜졌을 때만 남긴다
+        **({
+            "table_card_search": True,
+            "table_card_row_names": TABLE_CARD_ROW_NAMES_ENABLED,
+            "table_card_top_k": TABLE_CARD_TOP_K,
+        } if TABLE_CARD_SEARCH_ENABLED else {}),
     }
 
 
@@ -7352,6 +7769,7 @@ def _answer_trace(prompt: str | None, metrics: dict, **generation_seconds: float
         "rerank": metrics.get("rerank_elapsed"),
         "context_build": metrics.get("context_build_elapsed"),
         "prepare": metrics.get("prepare_elapsed"),
+        **({"table_card_search": metrics["table_card_elapsed"]} if "table_card_elapsed" in metrics else {}),
         **generation_seconds,
     }
     return {
@@ -7363,6 +7781,11 @@ def _answer_trace(prompt: str | None, metrics: dict, **generation_seconds: float
         # 표 블록이 켜졌을 때만: A.X 토크나이저로 센 프롬프트 토큰 수(#274)
         **({"prompt_tokens": metrics["prompt_tokens"]} if "prompt_tokens" in metrics else {}),
     }
+
+
+def _table_candidate_fields(metrics: dict) -> dict:
+    """표 소개 글 검색이 켜졌을 때만 질의 응답에 더하는 칸. 꺼져 있으면 빈 dict라 응답이 그대로다."""
+    return {"table_candidates": metrics["table_candidates"]} if "table_candidates" in metrics else {}
 
 
 async def _generate_answer(prompt: str, with_generation_info: bool) -> tuple[str, dict | None]:
@@ -7417,7 +7840,8 @@ async def query_document(request: QueryRequest):
     )
 
     if prompt is None:
-        response = {"answer": "관련 내용을 문서에서 찾을 수 없습니다.", "sources": []}
+        response = {"answer": "관련 내용을 문서에서 찾을 수 없습니다.", "sources": [],
+                    **_table_candidate_fields(query_metrics)}
         if request.include_trace:
             response["trace"] = _answer_trace(None, query_metrics, total=time.perf_counter() - query_start)
         return _eval_response(response, eval_stages, "no_documents")
@@ -7437,7 +7861,7 @@ async def query_document(request: QueryRequest):
         time.perf_counter() - query_start
     )
 
-    response = {"answer": answer, "sources": sources}
+    response = {"answer": answer, "sources": sources, **_table_candidate_fields(query_metrics)}
     if request.include_trace:
         response["trace"] = _answer_trace(prompt, query_metrics, generation=llm_elapsed,
                                           total=time.perf_counter() - query_start)
@@ -7464,7 +7888,8 @@ async def query_stream(request: QueryRequest):
 
     if prompt is None:
         async def empty_stream():
-            done = {"done": True, "answer": "관련 내용을 문서에서 찾을 수 없습니다.", "sources": []}
+            done = {"done": True, "answer": "관련 내용을 문서에서 찾을 수 없습니다.", "sources": [],
+                    **_table_candidate_fields(query_metrics)}
             if request.include_trace:
                 done["trace"] = _answer_trace(None, query_metrics, total=time.perf_counter() - stream_start)
             yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
@@ -7511,7 +7936,7 @@ async def query_stream(request: QueryRequest):
                 time.perf_counter() - stream_start
             )
             # 정상 완료 시 출처 포함 done 이벤트 전송
-            done = {"done": True, "sources": sources}
+            done = {"done": True, "sources": sources, **_table_candidate_fields(query_metrics)}
             if request.include_trace:
                 done["trace"] = _answer_trace(prompt, query_metrics, first_token=first_token_elapsed,
                                               generation=time.perf_counter() - llm_start,
