@@ -46,6 +46,7 @@ public class ChatService {
     private final ChatStreamPersistenceService chatStreamPersistenceService;
     private final SourceDocumentMetadataEnricher sourceDocumentMetadataEnricher;
     private final ScreenAnswerMaker screenAnswerMaker;
+    private final AnswerTableLoader answerTableLoader;
     private final PromptConfigService promptConfigService;
     private final FastApiClient fastApiClient;
     private final EntityManager entityManager;
@@ -99,6 +100,7 @@ public class ChatService {
                 .references(screenAnswer.references())
                 .guidance(screenAnswer.guidance())
                 .links(screenAnswer.links())
+                .tables(answerTableLoader.load(screenAnswer.tableRefs()).tables())
                 .build();
     }
 
@@ -140,9 +142,10 @@ public class ChatService {
         List<ChatMessage> messages = chatMessageRepository.findByChatSessionIdOrderByCreatedAtAsc(sessionId);
         Map<Long, Byte> feedbackScores = loadFeedbackScores(messages);
 
+        AnswerTableLoader.Batch tableBatch = answerTableLoader.newBatch();
         List<ChatMessageResponse> messageResponses = messages
                 .stream()
-                .map(m -> toMessageResponse(m, feedbackScores.get(m.getId())))
+                .map(m -> toMessageResponse(m, feedbackScores.get(m.getId()), tableBatch))
                 .toList();
 
         return ChatSessionDetailResponse.builder()
@@ -313,6 +316,7 @@ public class ChatService {
                 screenAnswer == null ? List.of() : screenAnswer.citedSources(),
                 screenAnswer != null && screenAnswer.refusedOnly(),
                 screenAnswer != null && screenAnswer.workingLinesRemoved(),
+                screenAnswer == null ? List.of() : answerTableLoader.load(screenAnswer.tableRefs()).lookups(),
                 sources,
                 trace
         );
@@ -347,7 +351,8 @@ public class ChatService {
         return raw == null ? null : screenAnswerMaker.make(raw, sources);
     }
 
-    private ChatMessageResponse toMessageResponse(ChatMessage message, Byte feedbackScore) {
+    private ChatMessageResponse toMessageResponse(ChatMessage message, Byte feedbackScore,
+                                                  AnswerTableLoader.Batch tableBatch) {
         List<Map<String, Object>> sources = deserializeSources(message.getSourceDocs());
         ScreenAnswer screenAnswer = screenAnswerOf(message, sources);
         return ChatMessageResponse.builder()
@@ -357,6 +362,7 @@ public class ChatService {
                 .references(screenAnswer == null ? List.of() : screenAnswer.references())
                 .guidance(screenAnswer == null ? null : screenAnswer.guidance())
                 .links(screenAnswer == null ? List.of() : screenAnswer.links())
+                .tables(screenAnswer == null ? List.of() : tableBatch.load(screenAnswer.tableRefs()).tables())
                 .feedbackScore(feedbackScore)
                 .createdAt(message.getCreatedAt())
                 .build();
@@ -417,7 +423,8 @@ public class ChatService {
                 objectMapper,
                 chatStreamPersistenceService,
                 sourceDocumentMetadataEnricher,
-                screenAnswerMaker
+                screenAnswerMaker,
+                answerTableLoader
         );
 
         command.emitter().onCompletion(context::onClientDisconnect);

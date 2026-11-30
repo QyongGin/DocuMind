@@ -30,9 +30,11 @@ class ScreenAnswerMakerTest {
     private static final RefusalGuidance GUIDANCE = new RefusalGuidance(
             "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone");
 
+    private static final String POINTER = "아래 표에서 확인하세요.";
+
     private final DocumentRepository documentRepository = mock(DocumentRepository.class);
     private final ScreenAnswerMaker maker = new ScreenAnswerMaker(documentRepository, REFUSAL,
-            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl());
+            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), POINTER, 2);
 
     @Test
     @DisplayName("답이 있을 때: 출처 번호를 지우고 그 근거로 참고한 문서를 만든다")
@@ -216,6 +218,116 @@ class ScreenAnswerMakerTest {
         // 화면은 답 글의 [start, end) 자리를 링크로 바꾼다
         answer.links().forEach(link -> assertEquals(link.url(), answer.text().substring(link.start(), link.end())));
         assertEquals(List.of(), ScreenAnswerMaker.findLinks("주소가 없는 답입니다. https:// 만 있습니다."));
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 답이 인용한 출처에 든 표를 인용한 순서대로 고른다(인용하지 않은 출처의 표는 고르지 않는다)")
+    void tableRefsFollowCitations() {
+        given(post(1L, "2027학년도 등록금 안내"), post(2L, "2027학년도 모집요강"), post(3L, "장학금 안내"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L, 4), tableSource(2L, 7), tableSource(3L, 1));
+
+        ScreenAnswer screen = maker.make("아래 표에서 확인하세요.\n\n[출처 2, 1]", sources);
+
+        assertEquals(List.of(new TableRef(2L, 7, "2027학년도 모집요강"), new TableRef(1L, 4, "2027학년도 등록금 안내")),
+                screen.tableRefs());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 표가 없는 출처만 인용했거나, 인용이 없거나, 범위 밖 번호이거나, 표 번호 칸이 없는 옛 기록이면 없다")
+    void noTableRefs() {
+        given(post(1L, "휴학 안내"), post(2L, "2027학년도 모집요강"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L), tableSource(2L, 7));
+
+        assertEquals(List.of(), maker.make(POINTER + " [출처 1]", sources).tableRefs());
+        assertEquals(List.of(), maker.make(POINTER, sources).tableRefs());
+        assertEquals(List.of(), maker.make(POINTER + " [출처 9]", sources).tableRefs());
+        assertEquals(List.of(), maker.make("아래 표에서 확인하세요. [출처 2]", sources(1L, 2L)).tableRefs());
+        assertEquals(List.of(), maker.make("아래 표에서 확인하세요. [출처 1]", null).tableRefs());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 거절 문장만 있는 답은 표가 든 출처를 인용해도 없고, 일부만 없는 답은 있다")
+    void tableRefsOfRefusal() {
+        given(post(1L, "2027학년도 모집요강"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L, 7));
+
+        assertEquals(List.of(), maker.make(REFUSAL + "\n\n[출처 1]", sources).tableRefs());
+        assertEquals(1, maker.make("정원은 " + POINTER + " 경쟁률은 " + REFUSAL + "\n\n[출처 1]", sources).tableRefs().size());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 표 안내 문장이 있는 답에만 붙인다. 뒤에 안내 글이 이어지거나 공백, 마침표가 달라도 같다")
+    void tableRefsNeedPointerSentence() {
+        given(post(1L, "2027학년도 모집요강"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L, 7));
+
+        for (String answer : List.of(
+                POINTER,
+                "2027학년도 경쟁률은 아래 표에서 확인하세요. 문의는 입학팀(02-000-0002)으로 하시면 됩니다.",
+                "아래  표에서\n확인하세요",
+                "확인한 행:\n- 가나학과: 40명\n결론: 아래 표에서 확인하세요.")) {
+            assertEquals(1, maker.make(answer + "\n\n[출처 1]", sources).tableRefs().size(), answer);
+        }
+        for (String answer : List.of(
+                "가나학과의 모집 인원은 40명입니다.",
+                "모집 인원은 표에서 확인할 수 있습니다.",
+                // 화면에서 뗀 확인 줄에만 있는 문장은 사용자가 보지 못한다
+                "고른 표: 아래 표에서 확인하세요.\n결론: 가나학과의 모집 인원은 40명입니다.")) {
+            assertEquals(List.of(), maker.make(answer + "\n\n[출처 1]", sources).tableRefs(), answer);
+        }
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 표 안내 문장 설정이 비어 있으면 어떤 답에도 붙이지 않는다")
+    void noTableRefsWithBlankPointerSetting() {
+        given(post(1L, "2027학년도 모집요강"));
+        ScreenAnswerMaker blank = new ScreenAnswerMaker(documentRepository, REFUSAL, GUIDANCE.retryHint(),
+                GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), " . ", 2);
+
+        assertEquals(List.of(), blank.make(POINTER + " [출처 1]", List.of(tableSource(1L, 7))).tableRefs());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 같은 표는 한 번만, 다른 문서의 같은 번호는 따로 세고, 최대 개수까지만 고른다")
+    void tableRefsAreDistinctAndLimited() {
+        given(post(1L, "모집요강"), post(2L, "등록금 안내"));
+        // 저장한 JSON에는 숫자가 Long으로 올 수도 있다
+        Map<String, Object> second = Map.of("document_id", 1, "table_numbers", List.of(7L, 8));
+        List<Map<String, Object>> sources = List.of(tableSource(1L, 7), second, tableSource(2L, 7));
+
+        ScreenAnswer twice = maker.make("아래 표에서 확인하세요. [출처 1] [출처 1] [출처 2]", sources);
+        ScreenAnswer otherDocument = maker.make("아래 표에서 확인하세요. [출처 1, 3, 2]", sources);
+
+        assertEquals(List.of(7, 8), twice.tableRefs().stream().map(TableRef::tableNumber).toList());
+        assertEquals(List.of(1L, 2L), otherDocument.tableRefs().stream().map(TableRef::documentId).toList());
+        assertEquals(List.of(), maker(0).make("아래 표에서 확인하세요. [출처 1]", sources).tableRefs());
+        assertEquals(3, maker(5).make("아래 표에서 확인하세요. [출처 1, 2, 3]", sources).tableRefs().size());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 지운 문서의 표는 고르지 않고 최대 개수에도 세지 않는다")
+    void tableRefsSkipDeletedDocuments() {
+        Document deleted = post(1L, "지운 모집요강");
+        ReflectionTestUtils.setField(deleted, "isActive", false);
+        given(deleted, post(2L, "모집요강"));
+
+        ScreenAnswer screen = maker(1).make("아래 표에서 확인하세요. [출처 1, 2]", List.of(tableSource(1L, 3), tableSource(2L, 7)));
+
+        assertEquals(List.of(new TableRef(2L, 7, "모집요강")), screen.tableRefs());
+    }
+
+    private ScreenAnswerMaker maker(int maxTables) {
+        return new ScreenAnswerMaker(documentRepository, REFUSAL, GUIDANCE.retryHint(), GUIDANCE.contactLabel(),
+                GUIDANCE.contactUrl(), POINTER, maxTables);
+    }
+
+    private static Document post(Long id, String title) {
+        return document(id, "https://www.ganada.ac.kr/bbs/11/" + id, null,
+                new DocumentOrigin("www", "학교", "학사(11)", title, null, null));
+    }
+
+    private static Map<String, Object> tableSource(Long documentId, Integer... tableNumbers) {
+        return Map.of("document_id", String.valueOf(documentId), "table_numbers", List.of(tableNumbers));
     }
 
     private void given(Document... documents) {

@@ -20,7 +20,7 @@ import java.util.stream.Collectors;
  *
  * <p>출처 번호({@code [출처 N]})를 지우고, 답이 쓴 근거(N번째 출처)의 문서 게시 정보로 참고한 문서를 만든다.
  * 거절 문장만 있는 답에는 정해 둔 안내를 붙이고 참고한 문서를 보이지 않는다. 확인 줄로 시작하고 결론 줄이 있는 답은
- * 결론 줄머리 뒤의 글만 보인다({@link WorkingLines}). 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
+ * 결론 줄머리 뒤의 글만 보인다({@link WorkingLines}). 표 안내 문장이 있는 답은 쓴 근거의 표를 보여 줄 표로 고른다. 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
  * 출처 목록이면 결과가 같아서, 대화 기록을 다시 열 때도 저장한 원문으로 다시 만든다.</p>
  */
 @Component
@@ -41,10 +41,14 @@ public class ScreenAnswerMaker {
     private static final String BOARD_CATEGORY_SEPARATOR = "·";
     private static final String NOTICE = "공지";
     private static final String HOMEPAGE = " 홈페이지";
+    // AI 서버 출처 항목의 표 번호 칸
+    private static final String TABLE_NUMBERS = "table_numbers";
 
     private final DocumentRepository documentRepository;
     private final String refusalSentence;
     private final RefusalGuidance refusalGuidance;
+    private final String tablePointerSentence;
+    private final int maxTables;
 
     /**
      * @param documentRepository 참고한 문서의 게시 정보를 읽는다
@@ -52,15 +56,21 @@ public class ScreenAnswerMaker {
      * @param retryHint          정해 둔 안내: 다시 묻는 방법
      * @param contactLabel       정해 둔 안내: 문의처 안내 이름
      * @param contactUrl         정해 둔 안내: 문의처 안내 주소
+     * @param tablePointerSentence 모델이 학습으로 쓰는 표 안내 문장. 화면용 답에 이 문장이 있을 때만 표를 붙인다. 비어 있으면 붙이지 않는다
+     * @param maxTables          답 하나에 붙이는 표의 최대 개수. 0이면 붙이지 않는다
      */
     public ScreenAnswerMaker(DocumentRepository documentRepository,
                              @Value("${chat.answer.refusal-sentence}") String refusalSentence,
                              @Value("${chat.answer.retry-hint}") String retryHint,
                              @Value("${chat.answer.contact-label}") String contactLabel,
-                             @Value("${chat.answer.contact-url}") String contactUrl) {
+                             @Value("${chat.answer.contact-url}") String contactUrl,
+                             @Value("${chat.answer.table-pointer-sentence}") String tablePointerSentence,
+                             @Value("${chat.answer.max-tables}") int maxTables) {
         this.documentRepository = documentRepository;
         this.refusalSentence = refusalSentence.strip();
         this.refusalGuidance = new RefusalGuidance(retryHint, contactLabel, contactUrl);
+        this.tablePointerSentence = comparable(tablePointerSentence);
+        this.maxTables = maxTables;
     }
 
     /**
@@ -91,10 +101,12 @@ public class ScreenAnswerMaker {
         boolean workingLinesRemoved = conclusion.isPresent();
         if (text.equals(refusalSentence)) {
             return new ScreenAnswer(text, List.of(), refusalGuidance, List.copyOf(cited), findLinks(text),
-                    workingLinesRemoved);
+                    workingLinesRemoved, List.of());
         }
-        return new ScreenAnswer(text, references(cited, sources), null, List.copyOf(cited), findLinks(text),
-                workingLinesRemoved);
+        List<Map<String, Object>> citedSources = citedSources(cited, sources);
+        Map<Long, Document> documents = activeDocuments(citedSources);
+        return new ScreenAnswer(text, references(documents), null, List.copyOf(cited), findLinks(text),
+                workingLinesRemoved, pointsToTable(text) ? tableRefs(citedSources, documents) : List.of());
     }
 
     // 출처 번호를 지우고 꺾쇠 친 링크를 푼 화면 글
@@ -124,29 +136,69 @@ public class ScreenAnswerMaker {
         return List.copyOf(links);
     }
 
-    private List<ReferenceDocument> references(List<Integer> cited, List<Map<String, Object>> sources) {
-        if (cited.isEmpty() || sources == null || sources.isEmpty()) {
+    // 답이 쓴 근거(나온 순서). 범위 밖 번호는 뺀다
+    private static List<Map<String, Object>> citedSources(List<Integer> cited, List<Map<String, Object>> sources) {
+        if (sources == null) {
             return List.of();
         }
-        List<Long> documentIds = new ArrayList<>();
-        for (int number : cited) {
-            if (number >= 1 && number <= sources.size()) {
-                documentId(sources.get(number - 1)).filter(id -> !documentIds.contains(id)).ifPresent(documentIds::add);
-            }
+        return cited.stream()
+                .filter(number -> number >= 1 && number <= sources.size())
+                .map(number -> sources.get(number - 1))
+                .toList();
+    }
+
+    // 답이 쓴 근거의 문서(나온 순서). 지운 문서는 뺀다
+    private Map<Long, Document> activeDocuments(List<Map<String, Object>> citedSources) {
+        List<Long> documentIds = citedSources.stream()
+                .flatMap(source -> documentId(source).stream()).distinct().toList();
+        if (documentIds.isEmpty()) {
+            return Map.of();
         }
-        Map<Long, Document> documents = documentRepository.findAllById(documentIds).stream()
+        Map<Long, Document> found = documentRepository.findAllById(documentIds).stream()
                 .filter(document -> Boolean.TRUE.equals(document.getIsActive()))
                 .collect(Collectors.toMap(Document::getId, document -> document));
+        Map<Long, Document> documents = new LinkedHashMap<>();
+        documentIds.stream().filter(found::containsKey).forEach(id -> documents.put(id, found.get(id)));
+        return documents;
+    }
+
+    private static List<ReferenceDocument> references(Map<Long, Document> documents) {
         // 같은 게시글로 연결되는 문서(같은 글의 첨부 여럿)는 한 번만 보이고 첨부 파일 이름을 합친다
         Map<String, ReferenceDocument> byLink = new LinkedHashMap<>();
-        for (Long id : documentIds) {
-            Document document = documents.get(id);
-            if (document != null) {
-                ReferenceDocument reference = toReference(document);
-                byLink.merge(reference.title() + "\n" + reference.url(), reference, ReferenceDocument::withAttachmentsOf);
-            }
+        for (Document document : documents.values()) {
+            ReferenceDocument reference = toReference(document);
+            byLink.merge(reference.title() + "\n" + reference.url(), reference, ReferenceDocument::withAttachmentsOf);
         }
         return List.copyOf(byLink.values());
+    }
+
+    // 표 안내 문장이 있는 답인지. 표가 든 근거를 쓴 보통 답에 표가 붙지 않게 한다
+    private boolean pointsToTable(String text) {
+        return !tablePointerSentence.isEmpty() && comparable(text).contains(tablePointerSentence);
+    }
+
+    // 공백과 마침표를 지운 글. 모델이 띄어쓰기나 끝 마침표를 달리 써도 같은 문장으로 본다
+    private static String comparable(String text) {
+        return text.replaceAll("[\\s.]", "");
+    }
+
+    // 보여 줄 표: 답이 쓴 근거에 든 표(나온 순서, 같은 표는 한 번). 지운 문서의 표는 참고한 문서에 없으므로 뺀다
+    private List<TableRef> tableRefs(List<Map<String, Object>> citedSources, Map<Long, Document> documents) {
+        return citedSources.stream()
+                .flatMap(source -> documentId(source).map(documents::get).stream()
+                        .flatMap(document -> tableNumbers(source).stream()
+                                .map(number -> new TableRef(document.getId(), number, toReference(document).title()))))
+                .distinct()
+                .limit(maxTables)
+                .toList();
+    }
+
+    // 출처 항목의 표 번호 목록. 이 칸이 생기기 전 기록에는 없고, 저장한 JSON에서 읽은 값이라 숫자가 아닌 것은 버린다
+    private static List<Integer> tableNumbers(Map<String, Object> source) {
+        if (!(source.get(TABLE_NUMBERS) instanceof List<?> numbers)) {
+            return List.of();
+        }
+        return numbers.stream().filter(Number.class::isInstance).map(number -> ((Number) number).intValue()).toList();
     }
 
     private static ReferenceDocument toReference(Document document) {

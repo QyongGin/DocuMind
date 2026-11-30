@@ -1,19 +1,30 @@
 package com.documind.documind.domain.chat;
 
+import com.documind.documind.domain.document.Document;
+import com.documind.documind.domain.document.DocumentOrigin;
 import com.documind.documind.domain.document.DocumentRepository;
+import com.documind.documind.domain.document.DocumentSource;
+import com.documind.documind.global.exception.CustomException;
+import com.documind.documind.global.exception.ErrorCode;
+import com.documind.documind.global.infra.fastapi.FastApiClient;
+import com.documind.documind.global.infra.fastapi.FastApiDocumentTableResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -24,12 +35,18 @@ class SseStreamingContextTest {
 
     private static final Long MESSAGE_ID = 1L;
     private static final Long SESSION_ID = 10L;
+    private static final String DONE_WITH_TABLE = """
+            {"done":true,"answer":"아래 표에서 확인하세요.\\n\\n[출처 1]","sources":[{"document_id":"5","table_numbers":[7]}]}""";
 
     private final SseEmitter emitter = mock(SseEmitter.class);
     private final ChatStreamPersistenceService persistenceService = mock(ChatStreamPersistenceService.class);
     private final SourceDocumentMetadataEnricher sourceDocumentMetadataEnricher = mock(SourceDocumentMetadataEnricher.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final DocumentRepository documentRepository = mock(DocumentRepository.class);
+    private final FastApiClient fastApiClient = mock(FastApiClient.class);
+    // 표 조회는 test가 정한 때에 돈다. 조회가 스트림 스레드를 막지 않는지 보기 위해서다
+    private final List<Runnable> tableTasks = new ArrayList<>();
+    private final AnswerTableLoader answerTableLoader = new AnswerTableLoader(fastApiClient, tableTasks::add);
 
     @Test
     @DisplayName("done 이벤트 수신 시 완성 답변을 저장하고 이후 연결 종료에서는 부분 답변을 저장하지 않음")
@@ -336,6 +353,77 @@ class SseStreamingContextTest {
         verify(emitter).complete();
     }
 
+    @Test
+    @DisplayName("표가 든 출처를 인용한 답: 답을 먼저 저장하고, 스트림 스레드가 아닌 곳에서 표를 조회한 뒤 done 이벤트에 표를 담는다")
+    void onToken_withTable_looksUpOffStreamThreadAndSendsTable() throws Exception {
+        givenTableDocument();
+        when(fastApiClient.getDocumentTable(5L, 7)).thenReturn(tableResponse());
+        SseStreamingContext context = createContext();
+
+        context.onToken(DONE_WITH_TABLE);
+
+        verify(persistenceService).completeMessage(any(), any(), eq("아래 표에서 확인하세요."), any(), any(), eq(false));
+        verify(fastApiClient, never()).getDocumentTable(any(), anyInt());
+        verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+
+        tableTasks.forEach(Runnable::run);
+
+        ArgumentCaptor<SseEmitter.SseEventBuilder> sent = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
+        verify(emitter).send(sent.capture());
+        String done = dataOf(sent.getValue());
+        assertTrue(done.contains("\"done\":true"));
+        assertTrue(done.contains("\"title\":\"2027학년도 계열별 등록금\""));
+        assertTrue(done.contains("|공학|380만원|"));
+        verify(emitter).complete();
+    }
+
+    @Test
+    @DisplayName("표 조회가 실패해도 표 없이 done 이벤트를 보낸다")
+    void onToken_whenTableLookupFails_sendsDoneWithoutTable() throws Exception {
+        givenTableDocument();
+        when(fastApiClient.getDocumentTable(5L, 7)).thenThrow(new CustomException(ErrorCode.FASTAPI_TIMEOUT));
+        SseStreamingContext context = createContext();
+
+        context.onToken(DONE_WITH_TABLE);
+        tableTasks.forEach(Runnable::run);
+
+        ArgumentCaptor<SseEmitter.SseEventBuilder> sent = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
+        verify(emitter).send(sent.capture());
+        String done = dataOf(sent.getValue());
+        assertTrue(done.contains("아래 표에서 확인하세요."));
+        assertTrue(done.contains("\"tables\":[]"));
+    }
+
+    @Test
+    @DisplayName("표를 조회하는 사이 AI 서버 연결이 끊겨도 오류를 보내지 않고, 브라우저가 떠났으면 아무것도 보내지 않는다")
+    void whileLookingUpTable_upstreamErrorAndDisconnectAreQuiet() throws Exception {
+        givenTableDocument();
+        when(fastApiClient.getDocumentTable(5L, 7)).thenReturn(tableResponse());
+        SseStreamingContext context = createContext();
+
+        context.onToken(DONE_WITH_TABLE);
+        context.onUpstreamError(new RuntimeException("closed"));
+        context.onClientDisconnect();
+        tableTasks.forEach(Runnable::run);
+
+        verify(emitter, never()).send(any(SseEmitter.SseEventBuilder.class));
+        verify(persistenceService, never()).savePartialAnswer(any(), any());
+    }
+
+    private void givenTableDocument() {
+        Document document = Document.create(null, null, "f-5", "등록금.pdf", 10L, "application/pdf",
+                DocumentSource.EMPTY, null);
+        ReflectionTestUtils.setField(document, "id", 5L);
+        document.applyOrigin(new DocumentOrigin("www", "학교", "등록(13)", "가나대학 등록금 안내", null, null));
+        when(documentRepository.findAllById(any())).thenReturn(List.of(document));
+    }
+
+    private static FastApiDocumentTableResponse tableResponse() {
+        List<String> header = List.of("|계열|등록금|", "|---|---|");
+        return new FastApiDocumentTableResponse(5L, 7, new FastApiDocumentTableResponse.Table("Ⅰ. 등록금 > 1. 계열별 등록금",
+                2027, "raw", header, List.of(header.get(0), header.get(1), "|공학|380만원|"), List.of("※ 입학금 별도")), null);
+    }
+
     private static String dataOf(SseEmitter.SseEventBuilder event) {
         return event.build().stream().map(part -> String.valueOf(part.getData())).collect(java.util.stream.Collectors.joining());
     }
@@ -351,7 +439,8 @@ class SseStreamingContextTest {
                 persistenceService,
                 sourceDocumentMetadataEnricher,
                 new ScreenAnswerMaker(documentRepository, "학교 홈페이지 안내에서 찾지 못했습니다.",
-                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone")
+                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone", "아래 표에서 확인하세요.", 2),
+                answerTableLoader
         );
     }
 }
