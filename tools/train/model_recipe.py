@@ -15,6 +15,8 @@ MODELS_DIR = Path(__file__).resolve().parents[2] / "deploy" / "models"
 DEFAULT_RECIPE_DIR = MODELS_DIR / "ax40light"
 ALL_LINEAR = "all-linear"
 MERGE_MODES = ("gpu", "stream")
+# 학습 때 주의 계산. model은 모델이 고른 그대로, block_sliding은 sliding_attention.py
+ATTENTION_MODES = ("model", "block_sliding")
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ class TrainRecipe:
     lora_targets: str = ALL_LINEAR
     lora_modules: int | None = None
     merge: str = "gpu"
+    attention: str = "model"
     model_type: str | None = None
     vocab_size: int | None = None
     tokenizer_sha256: str | None = None
@@ -73,6 +76,9 @@ def load_recipe(directory: str | Path = DEFAULT_RECIPE_DIR) -> TrainRecipe:
         raise SystemExit(f"{path}에 학습 설정이 없다: {', '.join(missing)}")
     if values["TRAIN_MERGE"] not in MERGE_MODES:
         raise SystemExit(f"{path}의 TRAIN_MERGE={values['TRAIN_MERGE']}는 {', '.join(MERGE_MODES)} 가운데 하나여야 한다")
+    attention = values.get("TRAIN_ATTENTION", "model")
+    if attention not in ATTENTION_MODES:
+        raise SystemExit(f"{path}의 TRAIN_ATTENTION={attention}은 {', '.join(ATTENTION_MODES)} 가운데 하나여야 한다")
     # 학습 틀을 따로 두는 모델은 공식 틀과 토크나이저 파일을 함께 고정한다: 원본이 바뀌면 학습 틀도 다시 맞춰야 한다
     pinned = "TRAIN_OFFICIAL_TEMPLATE_SHA256" in values
     template = values.get("TRAIN_CHAT_TEMPLATE")
@@ -85,6 +91,7 @@ def load_recipe(directory: str | Path = DEFAULT_RECIPE_DIR) -> TrainRecipe:
         lora_targets=values["TRAIN_LORA_TARGETS"],
         lora_modules=int(values["TRAIN_LORA_MODULES"]) if "TRAIN_LORA_MODULES" in values else None,
         merge=values["TRAIN_MERGE"],
+        attention=attention,
         model_type=values.get("TRAIN_MODEL_TYPE"),
         vocab_size=int(values["TRAIN_VOCAB_SIZE"]) if "TRAIN_VOCAB_SIZE" in values else None,
         tokenizer_sha256=values["TOKENIZER_SHA256"].lower() if pinned else None,

@@ -9,6 +9,7 @@
 | `official_tokenizer.py` | 토크나이저를 원본의 공식 `tokenizer.json` 규칙 그대로 부르고(`TokenizersBackend`), 채팅 틀과 숫자가 든 글을 자르는 규칙, 저장할 파일이 공식 파일과 같은지 확인한다(이슈 #280) |
 | `check_lengths.py` | 학습 파일의 길이를 그 모델의 토크나이저와 학습 틀로 세어, 학습 최대 길이와 서빙 문맥을 넘는 예시를 알려 준다(가중치 없이 맥북에서도 된다) |
 | `reshard_weights.py` | 파일 하나짜리 원본 가중치를 4GB 조각으로 나눈다(RAM보다 큰 파일은 학습 서버에서 열리지 않는다) |
+| `sliding_attention.py` | 창 주의를 창에 드는 칸만 계산한다(묶음 1, 패딩 없음, 캐시 없음일 때만. 다르면 멈춘다) |
 | `train_qlora.py` | 4비트 원본 + LoRA 어댑터로 답 부분만 학습한다. 위 확인과 예시가 최대 길이 안인지를 먼저 본다 |
 | `train_dpo.py` | 4회차: 3회차 어댑터를 이어 선호 쌍으로 학습한다(DPO + 선호 답 가능도). 같은 확인을 먼저 한다(7절) |
 | `merge_adapter.py` | 어댑터를 bf16 원본에 합쳐 Hugging Face 폴더로 저장한다(GPU에서, 또는 텐서 하나씩) |
@@ -25,6 +26,7 @@
 | `TRAIN_LORA_TARGETS` | `all-linear` | 글 층 정규식 | 어댑터를 붙일 층. 글이면 이름 전체가 맞는 층만 |
 | `TRAIN_LORA_MODULES` | 없음 | 328 | 붙은 층 수가 다르면 학습하지 않는다 |
 | `TRAIN_MERGE` | `gpu` | `stream` | 합치는 방법. 원본이 GPU와 RAM보다 크면 `stream` |
+| `TRAIN_ATTENTION` | 없음(모델 그대로) | `block_sliding` | 학습 때 주의 계산. `block_sliding`은 창 주의 층을 창에 드는 칸만 계산한다(값은 같고 긴 글에서 빠름). `--attention model`로 끈다 |
 | `TRAIN_MODEL_TYPE`, `TRAIN_VOCAB_SIZE` | 없음 | `gemma4_unified`, 262144 | 모델 폴더가 설정의 모델인지 |
 | `TRAIN_CHAT_TEMPLATE`, `TRAIN_OFFICIAL_TEMPLATE_SHA256` | 없음 | 학습 틀, 공식 틀 해시 | 공식 틀이 답이 있을 때 입력을 바꾸는 모델만. 공식 파일을 해시로 고정하고 학습 틀이 서빙 입력과 토큰까지 같은지 본 뒤 쓴다 |
 
@@ -191,7 +193,7 @@ cd ~/DocuMind/tools/train
 python reshard_weights.py --model ~/models/gemma-4-12B-it --out ~/models/gemma-4-12B-it-sharded
 ```
 
-길이를 Gemma 토큰으로 다시 세고, 넘는 예시를 정리한 뒤 학습한다. 같은 글이 A.X보다 길다(2026-11-29 학습 파일 1,015개에서 최대 17,567토큰). A10G 24GB의 최대 길이는 15,500토큰, 1,200개 2회는 약 17.5시간으로 본다. 재어 본 값은 `docs/rag/m2/Gemma-4-12B-학습-경로-준비-20261201.md`에 있다.
+길이를 Gemma 토큰으로 다시 세고, 넘는 예시를 정리한 뒤 학습한다. 같은 글이 A.X보다 길다(2026-11-29 학습 파일 1,015개에서 최대 17,567토큰). A10G 24GB의 최대 길이는 15,500토큰, 1,200개 2회는 약 10.5시간(창 주의 덩이 계산을 끄면 약 17시간)으로 본다. 재어 본 값은 `docs/rag/m2/Gemma-4-12B-학습-경로-준비-20261201.md`에 있다.
 
 ```bash
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
