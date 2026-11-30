@@ -191,12 +191,12 @@ cd ~/DocuMind/tools/train
 python reshard_weights.py --model ~/models/gemma-4-12B-it --out ~/models/gemma-4-12B-it-sharded
 ```
 
-길이를 Gemma 토큰으로 다시 세고, 넘는 예시를 정리한 뒤 학습한다. 같은 글이 A.X보다 길다(2026-11-29 학습 파일 1,015개에서 최대 17,567토큰). 넣을 수 있는 최대 길이와 시간은 `docs/rag/m2/Gemma-4-12B-학습-경로-준비-20261201.md`에 있다.
+길이를 Gemma 토큰으로 다시 세고, 넘는 예시를 정리한 뒤 학습한다. 같은 글이 A.X보다 길다(2026-11-29 학습 파일 1,015개에서 최대 17,567토큰). A10G 24GB의 최대 길이는 15,500토큰, 1,200개 2회는 약 17.5시간으로 본다. 재어 본 값은 `docs/rag/m2/Gemma-4-12B-학습-경로-준비-20261201.md`에 있다.
 
 ```bash
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-python check_lengths.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --data <학습 파일> --max-length <최대 길이> --num-ctx 17408
-python train_qlora.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --data <학습 파일> --out ~/runs/<이름> --max-length <최대 길이> --epochs 2 --learning-rate 1e-4 --valid-size 60
+python check_lengths.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --data <학습 파일> --max-length 15500 --num-ctx 17408
+python train_qlora.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --data <학습 파일> --out ~/runs/<이름> --max-length 15500 --epochs 2 --learning-rate 1e-4 --valid-size 60
 python merge_adapter.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --adapter ~/runs/<이름>/adapter --out <합친 폴더>
 ```
 
