@@ -39,6 +39,14 @@ public interface DocumentRepository extends JpaRepository<Document, Long> {
     List<Document> findAllBySourceLedgerIdInAndIsActiveTrue(Collection<String> ledgerIds);
 
     /**
+     * 같은 묶음의 살아 있는 문서를 찾는다(표의 다른 해 판, #299). 학년도를 모르는 문서는 판으로 보지 않는다.
+     *
+     * @param groupKey 묶음 값
+     * @return is_active=true이고 학년도가 있는 문서(학년도 최근순, 먼저 올린 순)
+     */
+    List<Document> findAllByGroupKeyAndIsActiveTrueAndAcademicYearNotNullOrderByAcademicYearDescIdAsc(String groupKey);
+
+    /**
      * 같은 파일 지문(SHA-256)을 가진, 살아 있고 실패하지 않은 문서를 찾는다(같은 파일 막기, #126 결정 2·4).
      * 지운 문서와 실패한 문서는 비교하지 않아 같은 파일을 다시 올릴 수 있다.
      *

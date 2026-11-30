@@ -12,6 +12,7 @@ import java.time.LocalDate;
  * @param academicYear 학년도
  * @param categoryId   카테고리 PK(M2 검색 범위 좁히기는 번호로 한다)
  * @param categoryName 카테고리 이름(확인·표시용)
+ * @param searchExcluded 검색 제외 문서인지. 참이면 AI 서버가 표 조회만 되게 색인한다(#299)
  */
 public record FastApiDocumentMetadata(
         String ledgerId,
@@ -19,9 +20,11 @@ public record FastApiDocumentMetadata(
         LocalDate postedAt,
         Integer academicYear,
         Long categoryId,
-        String categoryName
+        String categoryName,
+        boolean searchExcluded
 ) {
 
     /** 메타데이터 없이 올릴 때. */
-    public static final FastApiDocumentMetadata EMPTY = new FastApiDocumentMetadata(null, null, null, null, null, null);
+    public static final FastApiDocumentMetadata EMPTY = new FastApiDocumentMetadata(null, null, null, null, null, null,
+            false);
 }

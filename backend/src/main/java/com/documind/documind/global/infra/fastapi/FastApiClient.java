@@ -366,6 +366,8 @@ public class FastApiClient {
         addPart(body, "academic_year", metadata.academicYear());
         addPart(body, "category_id", metadata.categoryId());
         addPart(body, "category", metadata.categoryName());
+        // 참일 때만 보낸다. 보통 문서의 요청은 전과 같다
+        addPart(body, "search_excluded", metadata.searchExcluded() ? Boolean.TRUE : null);
     }
 
     private static void addPart(MultipartBodyBuilder body, String name, Object value) {

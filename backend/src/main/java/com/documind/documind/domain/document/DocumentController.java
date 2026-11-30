@@ -26,7 +26,7 @@ public class DocumentController {
      * @RequestParam: multipart/form-data에서 각 파트를 개별 파라미터로 바인딩한다.
      *
      * <p>출처 정보(대장 ID·원래 주소·게시일·학년도)와 게시 정보(사이트·게시판·제목·첨부의 게시글, ADR-0051)는
-     * 모두 선택이다. 대량 업로드 명령은 대장 값을, 관리자 화면은 '추가 정보(선택)' 입력을 보낸다.
+     * 판 정보(묶음 값, 검색 제외, #299)는 모두 선택이다. 대량 업로드 명령은 대장 값을, 관리자 화면은 '추가 정보(선택)' 입력을 보낸다.
      * 같은 파일이 이미 있으면 409와 기존 문서를 돌려준다.</p>
      */
     @PostMapping
@@ -43,12 +43,15 @@ public class DocumentController {
             @RequestParam(value = "originTitle", required = false) String originTitle,
             @RequestParam(value = "originParentTitle", required = false) String originParentTitle,
             @RequestParam(value = "originParentUrl", required = false) String originParentUrl,
+            @RequestParam(value = "groupKey", required = false) String groupKey,
+            @RequestParam(value = "searchExcluded", defaultValue = "false") boolean searchExcluded,
             @AuthenticationPrincipal String username
     ) {
         DocumentSource source = DocumentSource.of(ledgerId, sourceUrl, sourcePostedAt, academicYear);
         DocumentOrigin origin = new DocumentOrigin(originSite, originSiteName, originBoard, originTitle,
                 originParentTitle, originParentUrl);
-        DocumentUploadResponse response = documentService.upload(file, categoryId, source, origin, username);
+        DocumentUploadResponse response = documentService.upload(file, categoryId, source, origin,
+                new DocumentEdition(groupKey, searchExcluded), username);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

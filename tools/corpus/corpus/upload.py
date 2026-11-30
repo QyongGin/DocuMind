@@ -1,7 +1,8 @@
 """대장 행을 서비스 백엔드 API로 올린다(`python -m corpus upload`, 이슈 #126 결정 3).
 
 - 올릴 행: `service`(서비스 색인, index_status='색인') / `dataset`(데이터셋용 색인, 학습 몫·개인정보 통과 중
-  묶음마다 한 판 — 유효한 판이 있으면 그 판, 없으면 게시일이 가장 늦은 보관 판, ADR-0038)
+  묶음마다 한 판 — 유효한 판이 있으면 그 판, 없으면 게시일이 가장 늦은 보관 판, ADR-0038) /
+  `editions`(서비스 색인 문서의 지난해 판. 검색 제외로 올려 표의 해 버튼에만 쓴다, #299)
 - 로그인: 관리자 비밀번호는 실행할 때 입력한다(저장하지 않음). 환경변수 DOCUMIND_ADMIN_PASSWORD가 있으면 그 값
 - 한 문서씩 올리고 진행률로 처리가 끝날 때까지 기다린 뒤 다음 문서로 간다. 백엔드 문서 처리 실행기가
   스레드 1개·대기열 20칸이라, 기다리지 않고 보내면 거절된다
@@ -49,7 +50,13 @@ DOCUMENT_TIMEOUT_SECONDS = 30 * 60
 SELECTIONS = {
     "service": "index_status = '색인'",
     "dataset": "split = '학습' AND pii_status = '통과' AND index_status IN ('색인', '보관')",
+    # 서비스 색인에 있는 문서의 지난해 판(표의 해 버튼용, #299). 이 조건으로 고른 뒤 past_editions가 거른다
+    "editions": "pii_status = '통과' AND index_status = '보관' AND academic_year IS NOT NULL",
 }
+# 검색 제외로 올리는 대상. 표 조회만 되고 답의 근거로 검색되지 않는다
+SEARCH_EXCLUDED_TARGETS = {"editions"}
+# 묶음 이름 속 연도 마디(예: '모집요강:신입생:2027'). 같은 종류 문서의 여러 해 판을 묶을 때 뺀다
+GROUP_YEAR = re.compile(r":20\d{2}(?=:|$)")
 
 class UploadStop(Exception):
     """더 올리면 안 되는 상황(로그인 실패·권한·연속 실패)."""
@@ -83,7 +90,28 @@ def select_rows(con: sqlite3.Connection, target: str, formats: list[str] | None 
     )
     con.row_factory = sqlite3.Row
     rows = [dict(row) for row in con.execute(query, allowed)]
-    return one_version_per_group(rows) if target == "dataset" else rows
+    if target == "dataset":
+        return one_version_per_group(rows)
+    if target == "editions":
+        return past_editions(con, rows)
+    return rows
+
+
+def group_key(row: dict) -> str | None:
+    """같은 종류 문서의 여러 해 판을 묶는 값: 대장의 묶음 이름에서 연도 마디를 뺀 것. 대장의 묶음 이름은 바꾸지 않는다
+    (평가셋이 연도 끝말로 지난해 판을 찾는다)."""
+    return GROUP_YEAR.sub("", row.get("group_id") or "") or None
+
+
+def past_editions(con: sqlite3.Connection, rows: list[dict]) -> list[dict]:
+    """서비스 색인에 같은 묶음의 다른 학년도 문서가 있는 행만 남긴다. 순서는 그대로 둔다."""
+    years: dict[str, set[int]] = defaultdict(set)
+    for group_id, year in con.execute(
+            f"SELECT group_id, academic_year FROM ledger WHERE {SELECTIONS['service']} AND academic_year IS NOT NULL"):
+        key = group_key({"group_id": group_id})
+        if key:
+            years[key].add(year)
+    return [row for row in rows if years.get(group_key(row) or "", set()) - {row["academic_year"]}]
 
 
 def one_version_per_group(rows: list[dict]) -> list[dict]:
@@ -108,7 +136,7 @@ def one_version_per_group(rows: list[dict]) -> list[dict]:
 
 
 def source_fields(row: dict) -> dict:
-    """업로드 API의 출처 칸(대장 ID·원래 주소·게시일·학년도). http(s)가 아닌 주소(local: 등)는 보내지 않는다."""
+    """업로드 API의 출처 칸(대장 ID·원래 주소·게시일·학년도)과 묶음 값. http(s)가 아닌 주소(local: 등)는 보내지 않는다."""
     fields = {"ledgerId": row["doc_id"]}
     url = row.get("url") or ""
     if url.startswith(("http://", "https://")):
@@ -117,6 +145,9 @@ def source_fields(row: dict) -> dict:
         fields["sourcePostedAt"] = row["posted_at"]
     if row.get("academic_year"):
         fields["academicYear"] = str(row["academic_year"])
+    key = group_key(row)
+    if key:
+        fields["groupKey"] = key
     return fields
 
 
@@ -168,16 +199,35 @@ def origin_updates(con: sqlite3.Connection, target: str) -> list[dict]:
     return [{"ledgerId": row["doc_id"], **origins.of(row)} for row in rows]
 
 
+def group_updates(con: sqlite3.Connection, target: str) -> list[dict]:
+    """이미 올린 문서(uploads 표에서 ready·exists)마다 대장 ID와 묶음 값. 관리자 API에 그대로 보낸다."""
+    con.row_factory = sqlite3.Row
+    rows = [dict(row) for row in con.execute(
+        "SELECT l.doc_id, l.group_id FROM uploads u JOIN ledger l ON l.doc_id = u.doc_id "
+        "WHERE u.target = ? AND u.status IN ('ready', 'exists') ORDER BY l.doc_id", (target,))]
+    return [{"ledgerId": row["doc_id"], "groupKey": group_key(row)} for row in rows]
+
+
 def fill_origins(client: "BackendClient", updates: list[dict], batch: int = ORIGIN_BATCH) -> dict:
-    """게시 정보를 묶음으로 나눠 관리자 API로 채운다. 실패하면 UploadStop(앞 묶음은 이미 바뀐 채로 남는다).
+    """게시 정보를 나눠 관리자 API로 채운다(_fill)."""
+    return _fill(client.update_origins, "게시 정보", updates, batch)
+
+
+def fill_groups(client: "BackendClient", updates: list[dict], batch: int = ORIGIN_BATCH) -> dict:
+    """묶음 값을 나눠 관리자 API로 채운다(_fill)."""
+    return _fill(client.update_groups, "묶음 값", updates, batch)
+
+
+def _fill(send, name: str, updates: list[dict], batch: int) -> dict:
+    """batch개씩 나눠 보낸다. 실패하면 UploadStop(앞에 보낸 것은 이미 바뀐 채로 남는다).
 
     돌려주는 값: 보낸 대장 ID 수, 바뀐 문서 수, 살아 있는 문서가 없는 대장 ID."""
     updated, missing = 0, []
     for start in range(0, len(updates), batch):
-        response = client.update_origins(updates[start:start + batch])
+        response = send(updates[start:start + batch])
         BackendClient._raise_for_auth(response)
         if response.status_code != 200:
-            raise UploadStop(f"게시 정보를 채우지 못함({start + 1}번째부터): {_message(response)}")
+            raise UploadStop(f"{name} 채우기 실패({start + 1}번째부터): {_message(response)}")
         data = response.json()["data"]
         updated += data["updated"]
         missing += data["missingLedgerIds"]
@@ -229,6 +279,10 @@ class BackendClient:
     def update_origins(self, updates: list[dict]):
         """이미 올린 문서의 게시 정보를 대장 ID로 채운다(관리자 API, ADR-0051)."""
         return self.session.put(f"{self.base_url}/api/admin/documents/origins", json=updates, timeout=60)
+
+    def update_groups(self, updates: list[dict]):
+        """이미 올린 문서의 묶음 값을 대장 ID로 채운다(관리자 API, #299). 다시 색인하지 않는다."""
+        return self.session.put(f"{self.base_url}/api/admin/documents/groups", json=updates, timeout=60)
 
     def chunks(self, document_id: int):
         """문서의 색인 청크(관리자 문서 점검 화면과 같은 API). 평가셋 색인 글 내보내기에 쓴다."""
@@ -297,6 +351,8 @@ class Uploader:
 
     def upload_one(self, row: dict, category_id: int | None) -> Result:
         fields = source_fields(row) | origin_fields(self.origins.of(row))
+        if self.target in SEARCH_EXCLUDED_TARGETS:
+            fields["searchExcluded"] = "true"
         if category_id is not None:
             fields["categoryId"] = str(category_id)
         filename = upload_filename(row["title"], row["format"])
