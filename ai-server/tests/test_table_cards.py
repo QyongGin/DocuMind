@@ -174,6 +174,8 @@ def test_header_line_break_and_blank_last_cell_are_cleaned():
      ["기계과", "전기과"]),
     # 빈 값 표시는 글이 아니고, 고른 열의 숫자 값은 이름으로 남긴다
     ([["기계과", "-"], ["전기과", "-"], ["2027", ""]], ["기계과", "전기과", "2027"]),
+    # 빈 값 표시가 여러 모양이어도 이름 열이 아니다
+    ([["기계과", "-"], ["기계과", "–"], ["기계과", "ㆍ"]], ["기계과"]),
     ([["10명", "20명"], ["30명", "40명"]], []),
     ([], []),
 ])
@@ -255,6 +257,13 @@ def test_delete_document_deletes_its_cards(filled, monkeypatch, enabled):
     body = TestClient(main.app).delete("/documents/51").json()
     assert body["deleted_table_cards"] == 1 and "warning" not in body
     assert list(filled.cards()) == ["52_table_1_card"]
+    assert main._get_table_card_index().ids == ["52_table_1_card"]
+
+
+def test_card_delete_alone_refreshes_search(filled):
+    # 청크를 지울 때의 무효화는 소개 글을 지우기 전이라, 그 사이의 질의가 옛 소개 글을 다시 올릴 수 있다
+    main._get_table_card_index()
+    assert main._delete_table_cards(51) == (1, None)
     assert main._get_table_card_index().ids == ["52_table_1_card"]
 
 
