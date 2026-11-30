@@ -373,6 +373,14 @@ def assemble_table(source: TableSource, known_keys: Mapping[int, set[str]]) -> A
     return AssembledTable(key, "raw", full, header_lines(full), notes, [])
 
 
+def count_body_rows(table: AssembledTable) -> int:
+    """머리글 줄과 구분 줄을 뺀 행 수."""
+    def rows(lines: Sequence[str]) -> int:
+        return sum(1 for line in lines if line.strip() and not _SEP.match(line))
+
+    return rows(table.full) - rows(table.header)
+
+
 # ---------------------------------------------------------------- 근거 블록 조립
 
 

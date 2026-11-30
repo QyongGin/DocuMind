@@ -1,4 +1,4 @@
-"""표 조회(#292): 문서 번호와 표 번호로 표 하나의 전체를 돌려준다.
+"""표 조회(#292): 문서 번호와 표 번호로 표 하나의 전체를 돌려준다. 문서의 표 목록(#299)도 함께 본다.
 
 가나대학 합성 문서만 쓴다. 표 조각은 실제 서버처럼 source_blocks 컬렉션(메모리 Chroma)에 넣고 라우트로 조회한다.
 """
@@ -58,6 +58,11 @@ def index(monkeypatch):
 
         def get(self, table_number, document_id=DOC):
             response = TestClient(main.app).get(f"/documents/{document_id}/tables/{table_number}")
+            assert response.status_code == 200
+            return response.json()
+
+        def list(self, document_id=DOC):
+            response = TestClient(main.app).get(f"/documents/{document_id}/tables")
             assert response.status_code == 200
             return response.json()
 
@@ -272,3 +277,66 @@ def test_read_failure_of_neighbor_table_is_reported(index, monkeypatch):
 
 def test_table_number_must_be_integer(index):
     assert TestClient(main.app).get(f"/documents/{DOC}/tables/first").status_code == 422
+
+
+# ---------------------------------------------------------------- 문서의 표 목록
+
+
+def test_list_has_every_table_in_number_order(index):
+    # 표 2(원문 청크 하나)와 쪽을 넘는 표 1(표 원문 블록). 색인에 넣은 순서는 뒤섞여 있다. 주석과 행은 목록에 없다
+    index.raw(9, "|은행|계좌|\n|---|---|\n|가나은행|000-00|\n|다라은행|111-11|\n※ 가상 계좌만 가능", [2], 5, SECTION_B)
+    index.odl(8, "계열 | 학과 | 등록금\n계열 | 학과 | 1학기\n자연 | 화학과 | 350만원", [1], 3)
+    index.odl(9, "계열 | 학과 | 등록금\n계열 | 학과 | 1학기\n공학 | 기계과 | 380만원", [1], 2)
+    index.raw(3, _piece("|공학|기계과|380만원|"), [1], 1)
+    assert index.list() == {"document_id": DOC, "reason": None, "tables": [
+        {"table_number": 1, "title": "Ⅰ. 등록금 > 1. 계열별 등록금", "header": ["계열 | 학과 | 등록금", "계열 | 학과 | 1학기"],
+         "page_start": 2, "row_count": 2},
+        {"table_number": 2, "title": "Ⅰ. 등록금 > 2. 납부 방법", "header": ["|은행|계좌|", "|---|---|"],
+         "page_start": 5, "row_count": 2},
+    ]}
+
+
+def test_list_agrees_with_lookup(index):
+    # 표 둘이 든 청크, 여러 청크에 나뉜 표, 쪽이 없는 조각. 목록의 제목, 머리글, 시작 쪽, 행 수는 표 하나 조회와 같다
+    index.raw(3, TWO_TABLES, [1, 2], 2)
+    index.raw(4, _piece("|자연|화학과|350만원|"), [1], 3, SECTION_B)
+    index.raw(7, "|학과|면접|\n|---|---|\n|기계과|있음|", [3])
+    listed = index.list()["tables"]
+    assert [table["table_number"] for table in listed] == [1, 2, 3]
+    for table in listed:
+        whole = index.get(table["table_number"])["table"]
+        assert {key: table[key] for key in ("title", "header", "page_start")} == {
+            key: whole[key] for key in ("title", "header", "page_start")}
+        assert table["row_count"] == len(whole["lines"]) - len(whole["header"])
+    assert listed[2]["page_start"] is None
+
+
+def test_list_is_per_document_and_skips_numbers_without_rows(index):
+    index.raw(0, _piece("|공학|기계과|380만원|"), [1], 1)
+    index.raw(1, "가나대학 등록금 안내", [2], 1)
+    index.raw(0, _piece("|공학|기계과|999만원|"), [5], 1, document_id=52)
+    assert [table["table_number"] for table in index.list()["tables"]] == [1]
+    assert [table["table_number"] for table in index.list(52)["tables"]] == [5]
+
+
+def test_separator_lines_inside_a_table_are_not_rows(index):
+    # 뒤 조각의 머리글이 달라 표 가운데에 구분 줄이 남은 표
+    index.raw(3, _piece("|공학|기계과|380만원|"), [1], 1)
+    index.raw(4, "|계열|학과|2학기|\n|---|---|---|\n|자연|화학과|350만원|", [1], 2)
+    assert index.get(1)["table"]["lines"].count("|---|---|---|") == 2
+    assert index.list()["tables"][0]["row_count"] == 3
+
+
+def test_list_of_document_without_tables(index):
+    index.raw(0, "가나대학 등록금은 학기마다 납부합니다.", [], 1)
+    assert index.list() == {"document_id": DOC, "tables": [], "reason": None}
+    assert index.list(99) == {"document_id": 99, "tables": [], "reason": None}
+
+
+def test_list_read_failure_is_reported(index, monkeypatch):
+    class Broken:
+        def get(self, **kwargs):
+            raise RuntimeError("chroma down")
+
+    monkeypatch.setattr(main, "source_block_collection", Broken())
+    assert index.list() == {"document_id": DOC, "tables": [], "reason": "load_failed"}
