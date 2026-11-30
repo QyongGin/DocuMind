@@ -61,6 +61,14 @@ def test_legend_must_follow_the_table_without_other_text():
     assert _notes(f"접수 안내\n\n{TABLE}\n♣ 4년제 과정") == ["♣ 4년제 과정"]
 
 
+def test_same_symbol_after_a_heading_or_the_next_table_does_not_count():
+    assert _notes("♣ 4년제 과정\n## 다음 절\n♣ 다른 설명") == ["♣ 4년제 과정"]
+    text = f"{TABLE}\n♣ 4년제 과정\n|은행|계좌|\n|---|---|\n|가나은행 ♣|000|\n♣ 가상 계좌"
+    sources = [TableSource("51", n, [RawPiece(0, text, (1, 2))]) for n in (1, 2)]
+    known = document_known_keys(sources)
+    assert [assemble_table(source, known).notes for source in sources] == [["♣ 4년제 과정"], ["♣ 가상 계좌"]]
+
+
 @pytest.mark.parametrize(("cell", "symbols"), [
     ("기계과 ♣", {"♣"}), ("기계과♣◈", {"♣", "◈"}), ("기계과 ♣ ◈", {"♣", "◈"}), ("○", {"○"}), ("기계과<br>♣", {"♣"}), ("♣<br/>", {"♣"}),
     ("○ 서류는 원본으로 낸다", set()), ("기계과", set()), ("", set()), ("가격 -", set()), ("3+", set()), ("예시…", set()),
@@ -93,8 +101,8 @@ def test_legend_belongs_to_the_table_above_it():
     assert assemble_table(source_two, known).notes == []
 
 
-def _blocks(pieces, retrieved):
-    sources = {1: TableSource("51", 1, [RawPiece(index, text, (1,)) for index, text in pieces])}
+def _blocks(pieces, retrieved, odl=()):
+    sources = {1: TableSource("51", 1, [RawPiece(index, text, (1,)) for index, text in pieces], list(odl))}
     assembler = TableBlockAssembler(lambda document_id, numbers: sources)
     texts = dict(pieces)
     return [assembler.add(Evidence(f"51_{index}", texts[index], "51", (1,))) for index in retrieved]
@@ -115,3 +123,9 @@ def test_legend_of_the_last_piece_comes_with_the_whole_table():
     # 끝 조각이 먼저 검색돼도 그 청크에 없는 기호로 범례를 안다
     block, = _blocks([first, last], [1])
     assert [segment.kind for segment in block.segments].count(NOTE) == 1 and block.segments[-1].lines == ["♣ 4년제 과정"]
+
+
+def test_block_knows_symbols_that_are_only_in_the_filled_table():
+    filled = OdlPiece("51_odl_0", (1, 0), "학과 | 정원\n기계과 ♣ | 40")
+    block, = _blocks([(0, "|학과|정원|\n|---|---|\n|기계과|40|\n♣ 4년제 과정\n접수 안내")], [0], [filled])
+    assert [segment.kind for segment in block.segments] == ["table", NOTE, TEXT]
