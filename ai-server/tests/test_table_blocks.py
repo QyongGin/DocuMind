@@ -379,17 +379,48 @@ def test_later_rank_table_is_reduced_and_earlier_blocks_kept(store):
     assert OTHER_TEXT in result.context and "|나학과9|" in result.context and "|가학과324|" in result.context
 
 
-def test_reduced_piece_still_too_big_drops_later_blocks(store):
-    # 검색된 조각이 표 원문 블록 자체(표 전체)라 가장 작게 줄여도 상한을 넘는다. 뒤 순위 블록부터 뺀다
+def test_block_over_limit_is_skipped_and_later_small_blocks_kept(store):
+    # 가운데 표 원문 블록(표 전체)은 가장 작게 줄여도 상한을 넘는다. 그 블록만 건너뛰고 뒤 순위의 작은 블록은 남긴다.
+    # 남은 블록의 번호는 1부터 잇고, 건너뛴 블록에 합쳐져 있던 청크 12는 기록에 남는다
     pieces = _big_table_chunks(25, 40, "가")
     store.add_odl(0, _whole_filled_table(pieces), [1], 1)
+    store.add(12, pieces[12], [1], 13)
     store.add(200, _big_table_chunks(10, 1, "나")[0], [2], 50)
-    result = store.build(["40_0", _odl_chunk_id(0), "31_200"])
-    assert [block["chunk_id"] for block in result.info["blocks"]] == ["40_0"]
-    assert result.info["limit_dropped_chunk_ids"] == [_odl_chunk_id(0), "31_200"]
-    assert result.block_of == {"40_0": 1, _odl_chunk_id(0): None, "31_200": None}
+    store.add(201, _big_table_chunks(10, 1, "다")[0], [3], 51)
+    result = store.build(["40_0", _odl_chunk_id(0), "31_12", "31_200", "31_201"])
+    assert [(block["block"], block["chunk_id"]) for block in result.info["blocks"]] == [
+        (1, "40_0"), (2, "31_200"), (3, "31_201")]
+    assert result.block_of == {"40_0": 1, _odl_chunk_id(0): None, "31_12": None, "31_200": 2, "31_201": 3}
+    assert result.table_numbers == {1: [], 2: [2], 3: [3]}
+    assert result.info["limit_dropped_chunk_ids"] == [_odl_chunk_id(0)]
+    assert result.info["limit_dropped_merged_chunk_ids"] == ["31_12"]
     assert result.info["prompt_tokens"] <= main.PROMPT_TOKEN_LIMIT and not result.info["over_limit"]
-    assert "[출처 2]" not in result.context and "|가학과0|" not in result.context
+    blocks = _blocks(result.context)
+    assert blocks[1].startswith("2]\n") and "|나학과9|" in blocks[1]
+    assert blocks[2].startswith("3]\n") and "|다학과9|" in blocks[2]
+    assert len(blocks) == 3 and "|가학과0|" not in result.context
+
+
+def test_higher_rank_block_is_kept_when_only_one_of_two_fits(store):
+    # 둘 중 하나만 들어가면 높은 순위가 먼저다. 낮은 순위 블록은 건너뛰고 그 뒤의 작은 블록은 들어간다
+    for index, prefix in enumerate("가나"):
+        store.add(300 + index, _big_table_chunks(450, 1, prefix)[0], [index + 1], index + 1)
+    result = store.build(["31_300", "31_301", "40_0"])
+    assert result.block_of == {"31_300": 1, "31_301": None, "40_0": 2}
+    assert result.table_numbers == {1: [1], 2: []} and OTHER_TEXT in result.context
+
+
+def test_table_left_after_skipping_a_middle_block_goes_back_to_whole(store):
+    # 가운데 큰 블록을 건너뛴 뒤 남은 앞뒤 블록의 표는 상한 안에 들어 통째로 되돌린다
+    store.add_odl(0, _whole_filled_table(_big_table_chunks(25, 40, "가")), [1], 1)
+    for number, prefix in ((2, "나"), (3, "다")):
+        for index, text in enumerate(_big_table_chunks(25, 4, prefix)):
+            store.add(number * 100 + index, text, [number], number * 10 + index)
+    result = store.build(["31_201", _odl_chunk_id(0), "31_302"])
+    assert [table for block in result.info["blocks"] for table in block["tables"]] == [
+        {"table_number": 2, "shape": "raw", "mode": "full"}, {"table_number": 3, "shape": "raw", "mode": "full"}]
+    assert "|나학과99|" in result.context and "|다학과0|" in result.context
+    assert result.table_numbers == {1: [2], 2: [3]} and result.info["partial_tables"] == []
 
 
 def test_chunk_merged_into_block_dropped_by_limit_is_recorded(store):

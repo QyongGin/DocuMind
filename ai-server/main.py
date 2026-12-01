@@ -5390,8 +5390,9 @@ def _build_table_block_prompt(
     상위 top_k개 후보를 블록으로 만든다. 같은 표의 뒤 순위 블록이 빠지면 블록이 줄어드는데, 빈자리 채움이 켜져 있으면
     블록이 top_k개가 될 때까지 다음 순위 후보를 더 받는다. 프롬프트는 NFC로 정규화한 글을 A.X 토크나이저로 세고,
     상한(PROMPT_TOKEN_LIMIT)을 넘을 때만 표를 줄인다: 높은 순위 표부터 통째로 넣고, 안 들어가는 표는 검색된 조각과 머리글,
-    주석만 「표 일부:」로 넣는다. 그래도 넘으면 모든 표를 검색된 조각만으로 줄이고, 그래도 넘으면 뒤 순위 블록부터 빼며,
-    블록이 하나 남았는데도 넘으면 그 블록의 끝 줄부터 자른다. 결과 프롬프트는 상한 안이다(질문과 지시문만으로 넘는 경우 제외).
+    주석만 「표 일부:」로 넣는다. 그래도 넘으면 모든 표를 검색된 조각만으로 줄인다. 그래도 넘으면 높은 순위부터 상한 안에 드는 블록만
+    넣고 넘기는 블록은 건너뛰며(남은 블록의 번호는 1부터 잇는다), 첫 블록 하나로도 넘으면 그 블록의 끝 줄부터 자른다.
+    결과 프롬프트는 상한 안이다(질문과 지시문만으로 넘는 경우 제외).
     상한 때문에 뺀 블록의 청크는 block_of가 None이라 응답 출처에서도 빠진다. 그 블록에 합쳐져 있던 뒤 순위 청크는
     limit_dropped_merged_chunk_ids에 남는다.
     """
@@ -5430,9 +5431,9 @@ def _build_table_block_prompt(
         levels[key] = distinct
     reduced_lines = {key: dict(levels[key]) for key in placed_keys}
 
-    def render(modes: dict, count: int, keep_lines: int | None = None) -> tuple[str, str]:
+    def render(modes: dict, kept: list, keep_lines: int | None = None) -> tuple[str, str]:
         blocks_text = []
-        for number, block in enumerate(assembler.blocks[:count], start=1):
+        for number, block in enumerate(kept, start=1):
             if block.plain:
                 doc, meta, chunk_id = plain_inputs[id(block)]
                 blocks_text.append(_format_context_block(number, doc, meta, chunk_id, analysis))
@@ -5446,74 +5447,80 @@ def _build_table_block_prompt(
         context = nfc_prompt("\n\n".join(blocks_text))
         return context, nfc_prompt(_build_rag_prompt(system_prompt, context, question, today=today))
 
-    def measure(modes: dict, count: int, keep_lines: int | None = None) -> tuple[str, str, int]:
-        context, prompt = render(modes, count, keep_lines)
+    def measure(modes: dict, kept: list, keep_lines: int | None = None) -> tuple[str, str, int]:
+        context, prompt = render(modes, kept, keep_lines)
         return context, prompt, PROMPT_TOKEN_COUNTER.count(prompt)
 
-    def upgrade(modes: dict, count: int, keys: list) -> None:
+    def upgrade(modes: dict, kept: list, keys: list) -> None:
         # 높은 순위 표부터, 상한 안에 드는 가장 큰 단계로 되돌린다
         for key in keys:
             for mode, _ in levels[key]:
                 if mode == modes[key]:
                     break
                 trial = {**modes, key: mode}
-                if measure(trial, count)[2] <= PROMPT_TOKEN_LIMIT:
+                if measure(trial, kept)[2] <= PROMPT_TOKEN_LIMIT:
                     modes[key] = mode
                     break
 
-    count = len(assembler.blocks)
+    kept = list(assembler.blocks)
     keep_lines: int | None = None
     modes = {key: "full" for key in placed_keys}
-    context, prompt, tokens = measure(modes, count)
+    context, prompt, tokens = measure(modes, kept)
     if tokens > PROMPT_TOKEN_LIMIT:
         # 1단계: 줄일 수 있는 표를 모두 「표 일부」로 줄이고 높은 순위 표부터 통째로 되돌린다
         modes = {key: "partial" if "partial" in reduced_lines[key] else "full" for key in placed_keys}
-        upgrade(modes, count, placed_keys)
-        context, prompt, tokens = measure(modes, count)
+        upgrade(modes, kept, placed_keys)
+        context, prompt, tokens = measure(modes, kept)
     if tokens > PROMPT_TOKEN_LIMIT:
-        # 2단계: 모든 표를 가장 작게(검색된 조각과 머리글) 줄인다. 그래도 넘으면 뒤 순위 블록부터 빼고, 블록이 하나 남았는데도
-        # 넘으면 그 블록의 끝 줄부터 자른다. 블록을 다 줄인 뒤 남은 표는 높은 순위부터 들어가는 가장 큰 단계로 되돌린다
+        # 2단계: 모든 표를 가장 작게(검색된 조각과 머리글) 줄인다. 그래도 넘으면 높은 순위부터 넣어 보고 상한을 넘기는 블록만
+        # 건너뛴다. 첫 블록 하나로도 넘으면 그 블록만 두고 끝 줄부터 자른다. 블록을 고른 뒤 남은 표는 높은 순위부터
+        # 들어가는 가장 큰 단계로 되돌린다
         modes = {key: levels[key][-1][0] for key in placed_keys}
-        context, prompt, tokens = measure(modes, count)
-        while tokens > PROMPT_TOKEN_LIMIT and count > 1:
-            count -= 1
-            context, prompt, tokens = measure(modes, count)
-        if tokens > PROMPT_TOKEN_LIMIT and count == 1:
-            low, high = 1, len(render(modes, count)[0].split("\n"))
+        context, prompt, tokens = measure(modes, kept)
+        if tokens > PROMPT_TOKEN_LIMIT:
+            kept = assembler.blocks[:1]
+            tokens = measure(modes, kept)[2]
+            if tokens <= PROMPT_TOKEN_LIMIT:
+                for block in assembler.blocks[1:]:
+                    if measure(modes, [*kept, block])[2] <= PROMPT_TOKEN_LIMIT:
+                        kept = [*kept, block]
+        if tokens > PROMPT_TOKEN_LIMIT and len(kept) == 1:
+            low, high = 1, len(render(modes, kept)[0].split("\n"))
             while low < high:
                 middle = (low + high + 1) // 2
-                if measure(modes, count, middle)[2] <= PROMPT_TOKEN_LIMIT:
+                if measure(modes, kept, middle)[2] <= PROMPT_TOKEN_LIMIT:
                     low = middle
                 else:
                     high = middle - 1
             keep_lines = low
         else:
-            upgrade(modes, count, [key for block in assembler.blocks[:count] for key in block.tables])
-        context, prompt, tokens = measure(modes, count, keep_lines)
-    limit_dropped = [block.evidence.chunk_id for block in assembler.blocks[count:]]
+            upgrade(modes, kept, [key for block in kept for key in block.tables])
+        context, prompt, tokens = measure(modes, kept, keep_lines)
+    # 남은 블록의 새 번호(1부터 잇는다). 빠진 블록은 없다
+    number_of = {id(block): number for number, block in enumerate(kept, start=1)}
+    limit_dropped = [block.evidence.chunk_id for block in assembler.blocks if id(block) not in number_of]
     # 앞 블록에 합쳐져 빠진 청크 중, 합쳐진 블록이 모두 상한 때문에 빠진 것(#275). 기록만 남기고 프롬프트는 바꾸지 않는다
-    kept_blocks = {id(block) for block in assembler.blocks[:count]}
     limit_dropped_merged = []
     for evidence in assembler.dropped:
         hosts = {id(assembler.placed[key]) for key in ((evidence.document_id, number) for number in evidence.numbers)
                  if key in assembler.placed}
-        if hosts and not hosts & kept_blocks:
+        if hosts and not hosts & number_of.keys():
             limit_dropped_merged.append(evidence.chunk_id)
     for chunk_id, number in block_of.items():
-        if number is not None and number > count:
-            block_of[chunk_id] = None
-    active_keys = [key for block in assembler.blocks[:count] for key in block.tables]
+        if number is not None:
+            block_of[chunk_id] = number_of.get(id(assembler.blocks[number - 1]))
+    active_keys = [key for block in kept for key in block.tables]
     table_numbers = {number: [key[1] for key in block.tables]
-                     for number, block in enumerate(assembler.blocks[:count], start=1)}
-    if keep_lines is not None and not assembler.blocks[count - 1].plain:
+                     for number, block in enumerate(kept, start=1)}
+    if keep_lines is not None and not kept[0].plain:
         # 끝 줄을 자른 블록: 잘린 뒤에도 남은 표만 센다. 앞의 「[출처 N]」 줄과 머리말 줄을 뺀 나머지가 본문에 남은 줄 수다
-        last_block = assembler.blocks[count - 1]
+        last_block = kept[0]
         header = _format_block_metadata(*metas_by_block[id(last_block)], include_chunk=False)
-        table_numbers[count] = table_numbers_within(last_block, modes, reduced_lines,
-                                                    keep_lines - 1 - len(header.split("\n")))
+        table_numbers[1] = table_numbers_within(last_block, modes, reduced_lines,
+                                                keep_lines - 1 - len(header.split("\n")))
     over_limit = tokens > PROMPT_TOKEN_LIMIT
     if over_limit:
-        logger.warning("[table_block] prompt_over_limit tokens=%s limit=%s blocks=%s", tokens, PROMPT_TOKEN_LIMIT, count)
+        logger.warning("[table_block] prompt_over_limit tokens=%s limit=%s blocks=%s", tokens, PROMPT_TOKEN_LIMIT, len(kept))
     info = {
         "blocks": [
             {
@@ -5524,7 +5531,7 @@ def _build_table_block_prompt(
                 "tables": [{"table_number": key[1], "shape": assembler.tables[key].shape, "mode": modes[key]}
                            for key in block.tables],
             }
-            for number, block in enumerate(assembler.blocks[:count], start=1)
+            for number, block in enumerate(kept, start=1)
         ],
         "dropped_chunk_ids": [evidence.chunk_id for evidence in assembler.dropped],
         "limit_dropped_chunk_ids": limit_dropped,
