@@ -5351,14 +5351,22 @@ def _table_candidate_response(table_cards: dict) -> list[dict]:
 
 
 def _table_block_evidence(doc: str, meta: dict, chunk_id: str) -> TableBlockEvidence:
-    """검색된 근거 하나를 표 블록 조립 입력으로 바꾼다. 표 원문 블록 근거는 청크 번호로 가른다(부모 청크 번호가 기준값 이상)."""
+    """검색된 근거 하나를 표 블록 조립 입력으로 바꾼다.
+
+    표 원문 블록 근거의 id는 표 원문 블록의 부모 id 모양({document_id}_odl_{순번})이고, 순번은 기준값보다 작다.
+    끝 숫자가 기준값 이상인 부모 청크 번호 모양({document_id}_{부모 청크 번호})도 표 원문 블록으로 본다.
+    """
+    document_id = str(meta.get("document_id") or "").strip()
     chunk_index = _parse_chunk_index(str(chunk_id))
     return TableBlockEvidence(
         chunk_id=str(chunk_id),
         text=str(doc or ""),
-        document_id=str(meta.get("document_id") or "").strip(),
+        document_id=document_id,
         numbers=_table_numbers_from_metadata(meta),
-        is_odl=chunk_index is not None and chunk_index >= OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET,
+        is_odl=chunk_index is not None and (
+            chunk_index >= OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET
+            or str(chunk_id) == _opendataloader_parent_chunk_id(document_id, chunk_index)
+        ),
         section_line=_format_header_path(meta),
     )
 
