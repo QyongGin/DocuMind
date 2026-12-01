@@ -20,7 +20,7 @@ import java.util.stream.Stream;
 /**
  * 모델 원문 답을 사용자 화면의 답으로 바꾼다(ADR-0050·0051, docs/project/챗봇-답변-형식.md §3).
  *
- * <p>출처 번호({@code [출처 N]})를 지우고, 답이 쓴 근거(N번째 출처)의 문서 게시 정보로 참고한 문서를 만든다.
+ * <p>출처 번호({@code [출처 N]}, {@code (출처 N)})를 지우고, 답이 쓴 근거(N번째 출처)의 문서 게시 정보로 참고한 문서를 만든다.
  * 거절 문장만 있는 답에는 정해 둔 안내를 붙이고 참고한 문서를 보이지 않는다. 확인 줄로 시작하고 결론 줄이 있는 답은
  * 결론 줄머리 뒤의 글만 보인다({@link WorkingLines}). 표 안내 문장이 있는 답은 쓴 근거의 표를 보여 줄 표로 고른다. 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
  * 출처 목록이면 결과가 같아서, 대화 기록을 다시 열 때도 저장한 원문으로 다시 만든다.</p>
@@ -28,10 +28,16 @@ import java.util.stream.Stream;
 @Component
 public class ScreenAnswerMaker {
 
-    // 출처 번호 하나('[출처 1]', 묶어 쓴 '[출처 1, 3]'). 흐르는 답을 거르는 CitationStreamFilter와 함께 쓴다
-    static final String CITATION_TEXT = "\\[출처\\s*(\\d+(?:\\s*[,·]\\s*\\d+)*)\\]";
+    // 출처 번호 목록('출처 1', 묶어 쓴 '출처 1, 3', '출처 1, 출처 3')
+    private static final String CITATION_NUMBERS = "출처\\s*\\d+(?:\\s*[,·]\\s*(?:출처\\s*)?\\d+)*";
+    // 출처 번호 하나. 모델이 대괄호 대신 둥근 괄호로 쓰기도 한다. 흐르는 답을 거르는 CitationStreamFilter와 함께 쓴다
+    static final String CITATION_TEXT = "(?:\\[" + CITATION_NUMBERS + "\\]|\\(" + CITATION_NUMBERS + "\\))";
     // 출처 번호와 그 앞의 공백·줄바꿈. 답 끝의 '\n\n[출처 1]'과 문장 안의 ' [출처 2]'를 함께 지운다
     private static final Pattern CITATION = Pattern.compile("\\s*" + CITATION_TEXT);
+    // 문장 맨 앞 출처 번호에 공백 없이 붙은 '에 따르면', '에 의하면'. 번호만 지우면 이 말이 앞 문장에 붙어 남는다.
+    // 앞에 낱말이 있으면('학칙 [출처 1]에 따르면') 그 낱말에 걸리는 말이라 지우지 않는다
+    private static final Pattern LEADING_CITATION_PHRASE = Pattern.compile(
+            "((?m:^)[\\s*•-]*|[.!?,:]\\s*)" + CITATION_TEXT + "에\\s+(?:따르|의하)면,?[ \\t]*");
     private static final Pattern NUMBER = Pattern.compile("\\d+");
     private static final Pattern ANGLE_LINK = Pattern.compile("<(https?://[^\\s<>]+)>");
     // 답 속 링크. 끝은 공백·꺾쇠·따옴표·괄호·한글 앞에서 끊는다(모델이 '…/form이며'처럼 링크 바로 뒤에 조사를 붙여 쓴다)
@@ -83,7 +89,7 @@ public class ScreenAnswerMaker {
         List<Integer> cited = new ArrayList<>();
         Matcher matcher = CITATION.matcher(raw);
         while (matcher.find()) {
-            Matcher numbers = NUMBER.matcher(matcher.group(1));
+            Matcher numbers = NUMBER.matcher(matcher.group());
             while (numbers.find()) {
                 int number = Integer.parseInt(numbers.group());
                 if (!cited.contains(number)) {
@@ -109,9 +115,11 @@ public class ScreenAnswerMaker {
                 List.copyOf(documents.keySet()));
     }
 
-    // 출처 번호를 지우고 꺾쇠 친 링크를 푼 화면 글
+    // 출처 번호(문장 맨 앞이면 붙은 '에 따르면'까지)를 지우고 꺾쇠 친 링크를 푼 화면 글
     private static String screenText(String answer) {
-        return tidy(ANGLE_LINK.matcher(CITATION.matcher(answer).replaceAll("")).replaceAll("$1"));
+        String withoutPhrases = LEADING_CITATION_PHRASE.matcher(answer).replaceAll("$1");
+        String withoutCitations = CITATION.matcher(withoutPhrases).replaceAll("");
+        return tidy(ANGLE_LINK.matcher(withoutCitations).replaceAll("$1"));
     }
 
     /**

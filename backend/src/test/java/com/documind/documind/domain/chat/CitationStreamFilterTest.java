@@ -34,6 +34,19 @@ class CitationStreamFilterTest {
     }
 
     @Test
+    @DisplayName("둥근 괄호 출처 번호도 끊겨 오면 붙잡았다가 버리고, 아닌 괄호 글은 바로 보낸다")
+    void dropsRoundBracketCitation() {
+        CitationStreamFilter filter = new CitationStreamFilter();
+
+        assertEquals("휴학은 8월까지입니다. ", filter.accept("휴학은 8월까지입니다. ("));
+        assertEquals("", filter.accept("출처 2, 출"));
+        assertEquals(" 문의는 학사지원팀(02-000-0000)입니다.", filter.accept("처 3) 문의는 학사지원팀(02-000-0000)입니다."));
+        assertEquals("(", filter.accept("((출처"));
+        assertEquals("(출처: 입학처)", filter.accept(": 입학처)"));
+        assertEquals("", filter.flush());
+    }
+
+    @Test
     @DisplayName("끝나지 않은 출처 번호는 끝에 내보내고, 너무 길게 붙잡지 않는다")
     void flushesHeldTextAndCapsHolding() {
         CitationStreamFilter filter = new CitationStreamFilter();
