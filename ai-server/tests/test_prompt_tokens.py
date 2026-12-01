@@ -111,3 +111,83 @@ def test_digits_are_counted_with_official_rule():
     tokens = counter.tokenizer.encode(text, add_special_tokens=False).tokens
     assert "202" in tokens and "250" in tokens
     assert counter.count(text) == 16
+
+
+# 다른 모델의 토크나이저(지어낸 작은 것): 글자 하나가 한 토큰이고, 사용자 글의 앞뒤 빈칸을 지우는 채팅 틀
+def _other_model(tmp_path: Path, trims: str | None = "1", template_tokens: int = 13) -> tuple[Path, Path]:
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    letters = sorted(set("안녕하세요 가나대학등록금은얼마인\n?2026"))
+    tokenizer = Tokenizer(models.WordLevel({**{letter: i for i, letter in enumerate(letters)}, "[UNK]": len(letters)}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Split("", "isolated")
+    path = tmp_path / "other" / "tokenizer.json"
+    path.parent.mkdir()
+    tokenizer.save(str(path))
+    recipe = path.parent / "recipe.env"
+    lines = [f"EXPECTED_PROMPT_TOKENS={template_tokens + 5}", f"TOKENIZER_SHA256={prompt_tokens.file_sha256(path)}"]
+    lines += [f"CHAT_TEMPLATE_TRIMS_PROMPT={trims}"] if trims is not None else []
+    recipe.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path, recipe
+
+
+def test_other_model_counts_with_its_own_tokenizer_and_template(tmp_path):
+    counter = load_prompt_token_counter(*_other_model(tmp_path))
+    assert counter.chat_template_tokens == 13
+    assert counter.prompt_limit(17408, 512) == 16883
+    assert counter.count("가나대학 2026") == 9  # 글자마다 한 토큰
+    assert counter.count("가나대학 2026") != main.PROMPT_TOKEN_COUNTER.count("가나대학 2026")
+
+
+def test_trimming_template_counts_the_text_the_model_receives(tmp_path):
+    text = "\n 가나대학 \n"
+    assert load_prompt_token_counter(*_other_model(tmp_path)).count(text) == 4
+
+
+@pytest.mark.parametrize("trims", ["0", None])
+def test_template_that_keeps_spaces_counts_them(tmp_path, trims):
+    assert load_prompt_token_counter(*_other_model(tmp_path, trims)).count("\n 가나대학 \n") == 8
+
+
+def test_default_model_keeps_spaces():
+    assert main.PROMPT_TOKEN_COUNTER.trims_prompt is False
+    assert main.PROMPT_TOKEN_COUNTER.count("가나대학\n") > main.PROMPT_TOKEN_COUNTER.count("가나대학")
+
+
+def test_unknown_trim_value_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="CHAT_TEMPLATE_TRIMS_PROMPT"):
+        load_prompt_token_counter(*_other_model(tmp_path, trims="yes"))
+
+
+def _import_main(tmp_path: Path, expression: str, **env_values: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "OLLAMA_BASE_URL": "http://127.0.0.1:9", **env_values}
+    env.pop("CHROMA_HOST", None)
+    code = f"import sys; sys.path.insert(0, {str(AI_SERVER_DIR)!r}); import main; print('RESULT', {expression})"
+    return subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_server_uses_tokenizer_path_from_settings(tmp_path):
+    tokenizer, recipe = _other_model(tmp_path)
+    result = _import_main(
+        tmp_path, "main.PROMPT_TOKEN_LIMIT, main.PROMPT_TOKEN_COUNTER.count('가나대학 2026')",
+        AI_PROMPT_TOKENIZER_PATH=str(tokenizer), AI_MODEL_RECIPE_PATH=str(recipe), OLLAMA_NUM_CTX="17408", OLLAMA_NUM_PREDICT="512",
+    )
+    assert "RESULT 16883 9" in result.stdout.replace("(", "").replace(")", "").replace(",", ""), result.stderr[-500:]
+
+
+@pytest.mark.parametrize("only", ["tokenizer", "recipe"])
+def test_server_does_not_start_when_only_one_path_is_changed(tmp_path, only):
+    tokenizer, recipe = _other_model(tmp_path)
+    changed = {"AI_PROMPT_TOKENIZER_PATH": str(tokenizer)} if only == "tokenizer" else {"AI_MODEL_RECIPE_PATH": str(recipe)}
+    result = _import_main(tmp_path, "'떴다'", **changed)
+    assert result.returncode != 0 and "해시가 모델 설정과 다르다" in result.stderr
+
+
+def test_empty_settings_mean_the_default_model(tmp_path):
+    result = _import_main(tmp_path, "main.PROMPT_TOKENIZER_PATH.parent.name", AI_PROMPT_TOKENIZER_PATH="", AI_MODEL_RECIPE_PATH="")
+    assert "RESULT ax40light" in result.stdout, result.stderr[-500:]
+
+
+def test_gemma_recipe_can_be_read_by_the_server():
+    recipe = prompt_tokens.read_recipe(RECIPE.parent.parent / "gemma4-12b" / "recipe.env")
+    assert recipe["EXPECTED_PROMPT_TOKENS"] == "14" and recipe["CHAT_TEMPLATE_TRIMS_PROMPT"] == "1"
+    assert len(recipe["TOKENIZER_SHA256"]) == 64
