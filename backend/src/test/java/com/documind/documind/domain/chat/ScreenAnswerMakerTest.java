@@ -88,6 +88,66 @@ class ScreenAnswerMakerTest {
     }
 
     @Test
+    @DisplayName("둥근 괄호 인용: 대괄호 인용과 같이 읽어 글자를 지우고 참고한 문서와 표를 붙인다")
+    void roundBracketCitation() {
+        given(document(1L, "https://www.ganada.ac.kr/bbs/11/1", null, DocumentOrigin.EMPTY),
+                document(2L, "https://www.ganada.ac.kr/bbs/11/2", null, DocumentOrigin.EMPTY),
+                document(3L, "https://www.ganada.ac.kr/bbs/11/3", null, DocumentOrigin.EMPTY));
+        List<Map<String, Object>> sources = List.of(
+                Map.of("document_id", "1"), Map.of("document_id", "2", "table_numbers", List.of(4)),
+                Map.of("document_id", "3"));
+
+        ScreenAnswer table = maker.make(POINTER + " (출처 2)", sources);
+        assertEquals(POINTER, table.text());
+        assertEquals(List.of(2), table.citedSources());
+        assertEquals(List.of(2L), table.citedDocumentIds());
+        assertEquals(List.of(new TableRef(2L, 4)), table.tableRefs());
+
+        ScreenAnswer list = maker.make("- 가나학과 (출처 2, 출처 3)\n- 다라학과(출처 1, 3)\n- 마바학과 [출처 3]", sources);
+        assertEquals("- 가나학과\n- 다라학과\n- 마바학과", list.text());
+        assertEquals(List.of(2, 3, 1), list.citedSources());
+    }
+
+    @Test
+    @DisplayName("인용이 아닌 괄호 글과 짝이 다른 괄호는 그대로 둔다")
+    void otherBracketsAreNotCitations() {
+        for (String text : List.of("가나대학 누리집(출처: 입학처)에서 확인합니다.", "문의는 학사지원팀(02-000-0000)입니다.",
+                "휴학 신청서 (출처 1] 참고", "휴학 신청서 [출처 1) 참고")) {
+            ScreenAnswer screen = maker.make(text, sources(1L));
+            assertEquals(text, screen.text());
+            assertEquals(List.of(), screen.citedSources());
+        }
+    }
+
+    @Test
+    @DisplayName("문장 맨 앞 인용에 붙은 '에 따르면', '에 의하면'까지 지우고 문단은 지킨다")
+    void leadingCitationPhrase() {
+        Map<String, String> expected = Map.of(
+                "휴학할 수 있습니다.\n\n[출처 1]에 따르면, 신청은 8월입니다.", "휴학할 수 있습니다.\n\n신청은 8월입니다.",
+                "휴학할 수 있습니다. (출처 1)에 의하면 신청은 8월입니다.", "휴학할 수 있습니다. 신청은 8월입니다.",
+                "[출처 1]에 따르면, 신청은 8월입니다.", "신청은 8월입니다.",
+                "또한, [출처 1]에 따르면 신청은 8월입니다.", "또한, 신청은 8월입니다.",
+                "안내:\n- [출처 1]에 따르면, 신청은 8월입니다.", "안내:\n- 신청은 8월입니다.");
+        expected.forEach((raw, text) -> {
+            ScreenAnswer screen = maker.make(raw, sources(1L));
+            assertEquals(text, screen.text());
+            assertEquals(List.of(1), screen.citedSources());
+        });
+    }
+
+    @Test
+    @DisplayName("인용 앞에 낱말이 있거나 인용과 떨어진 '에 따르면'은 지우지 않는다")
+    void phraseBelongingToWordIsKept() {
+        assertEquals("가나대학 학칙에 따르면, 휴학은 2년입니다.",
+                maker.make("가나대학 학칙 [출처 1]에 따르면, 휴학은 2년입니다.", sources(1L)).text());
+        assertEquals("학칙에 따르면 휴학은 2년입니다.",
+                maker.make("학칙에 따르면 휴학은 2년입니다.\n\n[출처 1]", sources(1L)).text());
+        // 문장 맨 앞이어도 뜻이 든 말은 지우지 않는다
+        assertTrue(maker.make("또한, [출처 1]에 해당하면 감면됩니다.", sources(1L)).text().contains("해당하면 감면됩니다."));
+        assertEquals("요건에 해당하면 감면됩니다.", maker.make("요건[출처 1]에 해당하면 감면됩니다.", sources(1L)).text());
+    }
+
+    @Test
     @DisplayName("확인 줄로 시작하는 답 세 모양: 결론 줄머리 뒤의 글만 보이고, 확인 줄을 뗐다고 남긴다")
     void workingLinesRemovedForThreeShapes() {
         given(document(2L, "https://www.ganada.ac.kr/bbs/11/2", null,
