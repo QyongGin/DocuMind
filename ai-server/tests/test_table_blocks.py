@@ -86,14 +86,15 @@ def store(monkeypatch):
                                        "source_parent_chunk_id": f"{document_id}_{chunk_index}"}])
             chunks[f"{document_id}_{chunk_index}"] = (text, {**meta, "chunk_role": "raw"})
 
-        def add_odl(self, source_index, text, numbers, page):
+        def add_odl(self, source_index, text, numbers, page, parent_id=None):
             parent_index = main.OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET + source_index
+            parent_id = parent_id or f"{DOC}_{parent_index}"
             meta = {"document_id": DOC, "source": SOURCE, "chunk_role": "source_block", "page": page,
                     "page_start": page, "page_end": page, "table_numbers": numbers,
                     "parser_name": main.OPENDATALOADER_JSON_TABLE_FACT_SOURCE,
-                    "source_parent_chunk_id": f"{DOC}_{parent_index}", "source_parent_chunk_index": parent_index}
+                    "source_parent_chunk_id": parent_id, "source_parent_chunk_index": parent_index}
             collection.add(ids=[f"{DOC}_odl_{source_index}"], documents=[text], embeddings=[[0.0]], metadatas=[meta])
-            chunks[f"{DOC}_{parent_index}"] = (text, {**meta, "chunk_role": "raw", "chunk_index": parent_index})
+            chunks[parent_id] = (text, {**meta, "chunk_role": "raw", "chunk_index": parent_index})
 
         def candidates(self, chunk_ids):
             """검색기가 돌려준 것처럼 (글, 메타데이터, id) 목록."""
@@ -247,6 +248,37 @@ def test_filled_table_blocks_are_preferred(store):
     # 표 원문 블록 근거가 뒤 순위로 들어오면 그 표는 이미 들어가 블록이 빠진다
     result = store.build([f"{DOC}_3", f"{DOC}_{main.OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET + 2}"])
     assert result.context.count("[출처 ") == 1
+
+
+@pytest.mark.parametrize("chunk_id", [f"{DOC}_odl_95", f"{DOC}_{main.OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET + 95}"])
+def test_filled_table_piece_evidence_becomes_table_block(store, chunk_id):
+    # 표 원문 블록이 근거로 뽑히면 id 모양({문서}_odl_{순번}, {문서}_{부모 청크 번호})과 상관없이 그 표가 표 블록이 된다
+    text = "계열 | 모집단위 | 모집 정원 | 수시1차\n공학 | 항공기계공학과 | 110 | 50"
+    store.add(3, CHUNK_3, [1], 2)
+    store.add_odl(95, text, [1], 2, parent_id=chunk_id)
+    result = store.build([chunk_id, f"{DOC}_3", "40_0"])
+    assert result.table_numbers == {1: [1], 2: []}
+    assert result.block_of == {chunk_id: 1, f"{DOC}_3": None, "40_0": 2}
+    assert "표:\n" + text in result.context and "내용:\n계열" not in result.context
+    assert result.info["blocks"][0]["tables"] == [{"table_number": 1, "shape": "odl", "mode": "full"}]
+
+
+def test_filled_table_piece_evidence_is_reduced_to_itself(store):
+    # 표 전체가 상한을 넘으면 검색된 표 원문 블록({문서}_odl_{순번})과 머리글만 남는다
+    for index in range(40):
+        rows = [f"가학과{index * 25 + row} | {100 + row} | {2000 + row} | {3000 + row}" for row in range(25)]
+        text = "\n".join(["학과 | 입학 정원 | 수시 합격자 | 정시 합격자", *rows])
+        store.add_odl(index, text, [1], index + 1, parent_id=f"{DOC}_odl_{index}")
+    result = store.build([f"{DOC}_odl_12"])
+    assert result.info["partial_tables"] == ["31:1"] and result.table_numbers == {1: [1]}
+    assert "가학과300 |" in result.context and "가학과324 |" in result.context
+    assert "가학과299 |" not in result.context and "가학과325 |" not in result.context
+
+
+@pytest.mark.parametrize("chunk_id", [f"{DOC}_95", f"{DOC}_odl_fact_95", f"{DOC}_odl_95_source"])
+def test_other_ids_are_not_filled_table_pieces(chunk_id):
+    meta = _meta(95, [1], 2)
+    assert not main._table_block_evidence(CHUNK_3, meta, chunk_id).is_odl
 
 
 def test_table_fact_sentences_and_bridge_lines_are_removed(store):
