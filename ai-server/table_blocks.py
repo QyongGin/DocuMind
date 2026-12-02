@@ -321,19 +321,32 @@ def join_raw_pieces(pieces: Iterable[Sequence[str]]) -> list[str]:
 
 def join_odl_pieces(pieces: Iterable[Sequence[str]]) -> tuple[list[str], int]:
     """표 원문 블록 조각(쪽 순서)을 잇는다. 뒤 조각 앞에 되풀이된 머리 행은 뺀다. (이은 줄, 되풀이된 머리 행 수)."""
+    out, repeated_header, _ = _join_odl_spans(pieces)
+    return out, repeated_header
+
+
+def _join_odl_spans(pieces: Iterable[Sequence[str]]) -> tuple[list[str], int, list[tuple[int, int]]]:
+    """join_odl_pieces와 같이 잇고, 조각마다 이은 줄에서 그 조각의 행이 놓인 범위(시작, 끝)도 돌려준다.
+
+    앞 조각과 겹쳐 뺀 행은 앞 조각 자리에 있으므로 범위의 시작을 그만큼 앞으로 둔다. 되풀이된 머리 행은 범위에 넣지 않는다.
+    """
     out: list[str] = []
     repeated_header = 0
+    spans: list[tuple[int, int]] = []
     for piece in pieces:
         lines = [line.rstrip() for line in piece if line.strip()]
+        overlap = 0
         if out:
             repeated = 0
             while repeated < len(lines) and repeated < len(out) and _squash(lines[repeated]) == _squash(out[repeated]):
                 repeated += 1
             repeated_header = max(repeated_header, repeated)
             lines = lines[repeated:]
-            lines = lines[_overlap_rows(out, lines, _squash):]
+            overlap = _overlap_rows(out, lines, _squash)
+            lines = lines[overlap:]
+        spans.append((len(out) - overlap, len(out) + len(lines)))
         out += lines
-    return out, repeated_header
+    return out, repeated_header, spans
 
 
 def _pipe_cells(line: str) -> list[str]:
@@ -408,12 +421,16 @@ class AssembledTable:
         """가장 작게 줄인 표: 검색된 조각 그 자체와 머리글. 「표 일부」(partial)로도 프롬프트가 상한을 넘을 때 쓴다.
 
         채운 표 모양에서 partial은 검색된 조각과 글이 겹치는 표 원문 블록을 통째로 고르는데, 표 원문 블록 하나가 표 전체일 수
-        있다(여러 쪽에 걸친 표). 여기서는 검색된 표 원문 블록만, 없으면 검색된 원문 청크의 표 줄을 원문 모양 그대로 쓴다.
+        있다(여러 쪽에 걸친 표). 여기서는 검색된 표 원문 블록의 행과, 같은 표에서 검색된 원문 청크의 행(블록에 합쳐진 청크 포함)을
+        표의 원래 행 순서로 쓴다. 검색된 표 원문 블록이 없으면 검색된 원문 청크의 표 줄을 원문 모양 그대로 쓴다.
         검색된 조각이 없으면 머리글만 남는다.
         """
         if self.shape == "odl":
             chosen = [piece for piece in self.odl_pieces if piece.chunk_id in retrieved_odl_ids]
             if chosen:
+                merged = self._odl_rows_with_runs(retrieved_odl_ids, retrieved_runs)
+                if merged is not None:
+                    return merged
                 lines, _ = join_odl_pieces(piece.text.split("\n") for piece in chosen)
                 return self._with_header(lines)
             if retrieved_runs:
@@ -423,6 +440,50 @@ class AssembledTable:
         if not retrieved_runs:
             return list(self.header)
         return self._with_header(join_raw_pieces(lines for _, lines in sorted(retrieved_runs, key=lambda item: item[0])))
+
+    def _odl_rows_with_runs(self, retrieved_odl_ids: set[str],
+                            retrieved_runs: Sequence[tuple[int, Sequence[str]]]) -> list[str] | None:
+        """검색된 표 원문 블록의 행과, 같은 표에서 검색된 원문 청크의 행을 표의 원래 행 순서로 함께 쓴다(머리글 포함).
+
+        원문 청크 행은 합친 칸이 비어 있으므로 글이 있는 칸이 모두 같은 채운 표 행에 짝 짓고 그 채운 행을 쓴다. 한 조각 안에서는
+        앞 행이 짝 지은 자리 뒤에서만 찾는다. 짝이 없는 행은 원문 모양 그대로 바로 앞에 짝 지은 행 뒤에 둔다. 원문 청크 행이 모두
+        검색된 표 원문 블록 안에 있으면(더할 행이 없으면) None을 돌려 검색된 표 원문 블록만 쓰게 한다.
+        """
+        if not retrieved_runs:
+            return None
+        _, _, spans = _join_odl_spans(piece.text.split("\n") for piece in self.odl_pieces)
+        head = len(self.header) if [_squash(line) for line in self.full[:len(self.header)]] == [
+            _squash(line) for line in self.header] else 0
+        selected = {index for piece, (start, end) in zip(self.odl_pieces, spans) if piece.chunk_id in retrieved_odl_ids
+                    for index in range(max(start, head), end)}
+        cells = [_line_cells(line) for line in self.full]
+        header_cells = [_line_cells(line) for line in self.header]
+        unmatched: dict[int, list[str]] = {}  # 바로 앞에 짝 지은 행 번호(없으면 head - 1) → 짝이 없는 원문 행
+        added = False
+        for _, lines in sorted(retrieved_runs, key=lambda item: item[0]):
+            cursor, anchor = head, head - 1
+            for line in lines:
+                if _SEP.match(line) or not _squash(line.replace("|", "")):
+                    continue
+                raw = _cells(line)
+                if any(len(row) == len(raw) and _is_raw_of(raw, row) for row in header_cells):
+                    continue
+                match = next((index for index in range(cursor, len(self.full))
+                              if len(cells[index]) == len(raw) and _is_raw_of(raw, cells[index])), None)
+                if match is None:
+                    unmatched.setdefault(anchor, []).append(line)
+                    added = True
+                    continue
+                cursor, anchor = match + 1, match
+                if match not in selected:
+                    selected.add(match)
+                    added = True
+        if not added:
+            return None
+        out = list(self.full[:head]) + unmatched.get(head - 1, [])
+        for index in sorted(selected):
+            out += [self.full[index], *unmatched.get(index, [])]
+        return self._with_header(out)
 
     def _with_filled_header(self, lines: list[str]) -> list[str]:
         """채운 표의 머리글을 마크다운 모양으로 바꿔 원문 조각의 머리글 자리에 둔다.
