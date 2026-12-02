@@ -275,6 +275,62 @@ def test_filled_table_piece_evidence_is_reduced_to_itself(store):
     assert "가학과299 |" not in result.context and "가학과325 |" not in result.context
 
 
+def _two_page_filled_table(store) -> None:
+    """표 1: 1,000행. 표 원문 블록은 쪽마다 500행씩 두 조각(가학과0~499, 500~999), 원문 청크는 25행씩 40개."""
+    header = "가 학과 | 입학 정원 | 수시 합격자 | 정시 합격자"
+    def row(number: int) -> list[str]:
+        return [f"가학과{number}", str(1000 + number), str(20000 + number * 3), str(50000 + number * 7)]
+    for page in range(2):
+        rows = [" | ".join(row(page * 500 + index)) for index in range(500)]
+        store.add_odl(page, "\n".join([header, *rows]), [1], page + 1, parent_id=f"{DOC}_odl_{page}")
+    for chunk in range(40):
+        rows = ["|" + "|".join(row(chunk * 25 + index)) + "|" for index in range(25)]
+        store.add(chunk, "\n".join(["|가 학과|입학 정원|수시 합격자|정시 합격자|", "|---|---|---|---|", *rows]), [1],
+                  chunk // 20 + 1)
+
+
+def _table_body(context: str) -> list[str]:
+    return context.split("표 일부:\n", 1)[1].split("\n")
+
+
+@pytest.mark.parametrize("chunk_ids", [[f"{DOC}_odl_0", "31_30"], ["31_30", f"{DOC}_odl_0"]])
+def test_reduced_filled_table_keeps_rows_of_merged_chunks(store, chunk_ids):
+    # 표 원문 조각(1쪽)과 원문 청크 30(2쪽의 가학과750~774)이 한 블록에 합쳐진다. 두 쪽을 다 넣으면 상한을 넘어
+    # 「표 일부」로 줄여도, 합쳐진 청크의 행이 채운 표 모양으로 원래 행 순서에 한 번씩 머리글과 함께 남는다
+    _two_page_filled_table(store)
+    result = store.build(chunk_ids)
+    assert result.info["blocks"][0]["tables"] == [{"table_number": 1, "shape": "odl", "mode": "retrieved"}]
+    assert result.info["prompt_tokens"] <= main.PROMPT_TOKEN_LIMIT and not result.info["over_limit"]
+    body = _table_body(result.context)
+    names = [line.split(" | ")[0] for line in body]
+    assert body[0] == "가 학과 | 입학 정원 | 수시 합격자 | 정시 합격자" and names.count("가 학과") == 1
+    assert names[1:] == [f"가학과{number}" for number in [*range(500), *range(750, 775)]]
+    assert "가학과750 | 1750 | 22250 | 55250" in body
+
+
+def test_reduced_filled_table_unchanged_when_merged_rows_are_in_the_piece(store):
+    # 합쳐진 원문 청크 5(가학과125~149)의 행이 모두 검색된 표 원문 조각 안에 있으면 그 조각만 쓴다(행이 늘지 않는다)
+    _two_page_filled_table(store)
+    alone = store.build([f"{DOC}_odl_0"])
+    merged = store.build([f"{DOC}_odl_0", "31_5"])
+    assert merged.info["blocks"][0]["tables"][0]["mode"] == "retrieved"
+    assert merged.context == alone.context
+    assert [line.split(" | ")[0] for line in _table_body(merged.context)][1:] == [f"가학과{n}" for n in range(500)]
+
+
+def test_whole_filled_table_label_unchanged_with_merged_chunks(store, monkeypatch):
+    # 표 전체가 상한 안에 들면 「표:」로 표 전체를 그대로 쓴다. 합쳐진 원문 청크가 있어도 글자가 바뀌지 않는다
+    _two_page_filled_table(store)
+    monkeypatch.setattr(main, "PROMPT_TOKEN_LIMIT", 10**9)
+    result = store.build([f"{DOC}_odl_0", "31_30"])
+    table = main.TableBlockAssembler(main._load_table_sources)
+    table.add(main._table_block_evidence(*[value[0] for value in store.candidates([f"{DOC}_odl_0"])]))
+    full = table.tables[(DOC, 1)].full
+    assert result.info["blocks"][0]["tables"][0]["mode"] == "full" and "표 일부:" not in result.context
+    assert result.context.endswith("표:\n" + "\n".join(full))
+    assert len(full) == 1001
+
+
 @pytest.mark.parametrize("chunk_id", [f"{DOC}_95", f"{DOC}_odl_fact_95", f"{DOC}_odl_95_source"])
 def test_other_ids_are_not_filled_table_pieces(chunk_id):
     meta = _meta(95, [1], 2)
