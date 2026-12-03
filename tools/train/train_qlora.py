@@ -9,6 +9,7 @@
 사용 예(학습 서버, 저장소의 tools/train에서):
   python train_qlora.py --model ~/models/ax40light --data ~/data/round-ga.jsonl --out ~/runs/r1
   한 바퀴 시험: --limit 20 --max-steps 10
+  검증 몫을 따로 만든 파일로: --valid-data ~/data/valid.jsonl
 """
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--data", required=True, help="학습 파일(JSONL, export-round 결과)")
     parser.add_argument("--out", required=True, help="결과 폴더")
     parser.add_argument("--valid-size", type=int, default=20)
+    parser.add_argument("--valid-data", help="따로 만든 검증 파일(JSONL). 주면 --data 전체가 학습 몫, 이 파일이 검증 몫이다"
+                                             "(--valid-size는 쓰지 않는다)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-length", type=int, default=8192, help="이보다 긴 예시가 있으면 자르지 않고 멈춘다")
     parser.add_argument("--epochs", type=float, default=3.0)
@@ -67,6 +70,14 @@ def example_lengths(tokenizer, examples: list[dict]) -> list[int]:
     return lengths
 
 
+def train_and_valid(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
+    """학습 몫과 검증 몫. --valid-data가 있으면 두 파일을 그대로 쓰고, 없으면 --data에서 검증 몫을 떼어 낸다."""
+    examples = load_examples(args.data)
+    if args.valid_data:
+        return examples, load_examples(args.valid_data)
+    return split_examples(examples, valid_size=args.valid_size, seed=args.seed)
+
+
 def main() -> None:
     args = parse_args()
     import torch
@@ -79,8 +90,7 @@ def main() -> None:
     recipe = load_recipe(args.recipe)
     out = Path(args.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
-    examples = load_examples(args.data)
-    train, valid = split_examples(examples, valid_size=args.valid_size, seed=args.seed)
+    train, valid = train_and_valid(args)
     if args.limit:
         train = train[:args.limit]
 
@@ -147,6 +157,7 @@ def main() -> None:
     manifest = {
         "args": vars(args),
         "data_sha256": sha256_of(args.data),
+        "valid_data_sha256": sha256_of(args.valid_data) if args.valid_data else None,
         "train_ids": [example["id"] for example in train],
         "valid_ids": [example["id"] for example in valid],
         "token_lengths": {"max": max(lengths), "median": sorted(lengths)[len(lengths) // 2]},

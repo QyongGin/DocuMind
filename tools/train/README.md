@@ -202,6 +202,8 @@ python train_qlora.py --recipe ../../deploy/models/gemma4-12b --model ~/models/g
 python merge_adapter.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --adapter ~/runs/<이름>/adapter --out <합친 폴더>
 ```
 
+학습 몫과 검증 몫을 문서 단위로 미리 나눠 두 파일로 만들었으면 `--valid-size` 대신 `--valid-data <검증 파일>`을 준다. `--data` 전체가 학습 몫이 되고, 검증 몫을 떼어 내지 않으므로 `meta.group_id`가 없어도 된다. `run_manifest.json`의 `valid_data_sha256`에 검증 파일 해시가 남는다.
+
 변환과 등록은 A.X와 같다. 새 모델 폴더의 `recipe.env`에 `TEMPLATE_DIR=deploy/models/gemma4-12b`, `EXPECTED_PROMPT_TOKENS=14`, `OLLAMA_RUN_FLAGS=--think=false`를 둔다(라이선스 전문은 `TEMPLATE_DIR`의 `LICENSE`를 쓴다). 합친 폴더와 16비트 GGUF가 각각 약 24GB라 디스크 여유를 먼저 본다.
 
 ## 9. 정리
