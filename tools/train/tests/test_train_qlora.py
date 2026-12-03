@@ -26,3 +26,40 @@ def test_attention_option_overrides_only_when_given():
     base = ["--model", "m", "--data", "d", "--out", "o"]
     assert parse_args(base).attention is None  # 모델 설정을 따른다
     assert parse_args(base + ["--attention", "model"]).attention == "model"
+
+
+def _write_examples(path: Path, ids: list[str], with_group: bool) -> None:
+    import json
+    lines = []
+    for example_id in ids:
+        meta = {"kind": "fact", "group_id": f"g-{example_id}"} if with_group else {"kind": "fact"}
+        messages = [{"role": "user", "content": f"가나대학 질문 {example_id}"}, {"role": "assistant", "content": "답"}]
+        lines.append(json.dumps({"id": example_id, "messages": messages, "meta": meta}, ensure_ascii=False))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_valid_data_uses_whole_data_as_train_without_group_id(tmp_path):
+    from train_qlora import parse_args, train_and_valid
+
+    _write_examples(tmp_path / "train.jsonl", ["t1", "t2", "t3"], with_group=False)
+    _write_examples(tmp_path / "valid.jsonl", ["v1", "v2"], with_group=False)
+    args = parse_args(["--model", "m", "--data", str(tmp_path / "train.jsonl"), "--out", "o",
+                       "--valid-data", str(tmp_path / "valid.jsonl"), "--valid-size", "1"])
+
+    train, valid = train_and_valid(args)
+
+    assert [example["id"] for example in train] == ["t1", "t2", "t3"]
+    assert [example["id"] for example in valid] == ["v1", "v2"]
+
+
+def test_without_valid_data_splits_valid_from_data(tmp_path):
+    from train_qlora import parse_args, train_and_valid
+
+    _write_examples(tmp_path / "train.jsonl", [f"t{number}" for number in range(10)], with_group=True)
+    args = parse_args(["--model", "m", "--data", str(tmp_path / "train.jsonl"), "--out", "o", "--valid-size", "3"])
+
+    train, valid = train_and_valid(args)
+
+    assert args.valid_data is None
+    assert len(train) == 7 and len(valid) == 3
+    assert not {example["id"] for example in train} & {example["id"] for example in valid}
