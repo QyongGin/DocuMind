@@ -69,6 +69,14 @@ from table_blocks import (
     table_numbers_within,
 )
 from table_cards import card_text
+from notes_ledger import (
+    NOTES_REVIEWED_METADATA_KEY,
+    TABLE_NOTES_METADATA_KEY,
+    NotesLedger,
+    apply_notes_ledger,
+    chunk_notes_metadata,
+    parse_notes_ledger,
+)
 from table_numbering import (
     TABLE_NUMBERS_METADATA_KEY,
     ChunkText,
@@ -665,20 +673,21 @@ def _clean_chunk_header_metadata(chunk_metadata: dict) -> dict:
     return cleaned
 
 
-def _split_loaded_documents(docs: list[Document]) -> list[Document]:
+def _split_loaded_documents(docs: list[Document], notes_ledger: NotesLedger | None = None) -> list[Document]:
     """
     로더 Document를 청킹한다.
     PDF는 page metadata를 가진 raw Document를 페이지별 구조 범위로 사용하고,
     DOCX/PPTX/XLSX처럼 page 개념이 없는 문서는 기존처럼 전체 Markdown을 청킹한다.
+    주석 대장(notes_ledger, #337)이 있으면 표 청크에 기호 규칙으로 주석을 옮기지 않는다(대장 주석은 표 번호를 매긴 뒤 복사한다).
     """
     if not _has_page_metadata(docs):
         full_text = "\n".join(doc.page_content for doc in docs)
-        return _two_pass_split(full_text)
+        return _two_pass_split(full_text, notes_ledger)
 
     split_docs: list[Document] = []
     active_headers: dict[str, str] = {}
     for raw_doc in docs:
-        page_chunks = _two_pass_split(raw_doc.page_content)
+        page_chunks = _two_pass_split(raw_doc.page_content, notes_ledger)
         for chunk in page_chunks:
             chunk_metadata = _clean_chunk_header_metadata(chunk.metadata)
             _update_active_headers(active_headers, chunk_metadata)
@@ -690,7 +699,7 @@ def _split_loaded_documents(docs: list[Document]) -> list[Document]:
     return split_docs
 
 
-def _two_pass_split(full_text: str) -> list[Document]:
+def _two_pass_split(full_text: str, notes_ledger: NotesLedger | None = None) -> list[Document]:
     """
     Two-Pass 청킹: MarkdownHeaderTextSplitter → RecursiveCharacterTextSplitter.
 
@@ -703,7 +712,7 @@ def _two_pass_split(full_text: str) -> list[Document]:
 
     result: list[Document] = []
     for doc in header_chunks:
-        pieces = _split_section_by_tables(doc)
+        pieces = _split_section_by_tables(doc, notes_ledger)
         if pieces is not None:
             result.extend(pieces)
         elif len(doc.page_content) > CHUNK_SIZE:
@@ -752,7 +761,7 @@ def _table_line_runs(lines: list[str]) -> list[tuple[int, int]]:
     return runs
 
 
-def _split_section_by_tables(doc: Document) -> list[Document] | None:
+def _split_section_by_tables(doc: Document, notes_ledger: NotesLedger | None = None) -> list[Document] | None:
     """제목 구간 하나를 길이와 상관없이 표 청크와 글 청크로 나눈다(#331). 표가 없으면 None(기존 나누기를 쓴다).
 
     표 청크에 함께 넣는 글은 셋뿐이다: 그 표가 속한 가장 가까운 제목 줄, 표 바로 앞 짧은 줄(공백을 지운 글자 수 합이
@@ -762,6 +771,7 @@ def _split_section_by_tables(doc: Document) -> list[Document] | None:
     표에 바로 이어진 주석은 표 청크로 옮기고, 글 줄 뒤에 떨어진 주석은 표 청크에 복사하고 글 청크에도 남긴다(#333).
     나머지 글은 글 청크다. 제목 줄만 남는 글 청크는 만들지 않는다(제목 줄은 표 청크에 있다).
     CHUNK_SIZE를 넘는 표는 지금처럼 행 묶음으로 나누고 조각마다 머리 줄을 되풀이하며, 앞 줄은 첫 조각에, 주석은 끝 조각에 붙인다.
+    주석 대장(notes_ledger)이 있으면 표 뒤 주석을 옮기지도 복사하지도 않는다. 표 뒤 글은 모두 글 청크에 남는다(#337).
     """
     lines = doc.page_content.split("\n")
     runs = _table_line_runs(lines)
@@ -801,7 +811,9 @@ def _split_section_by_tables(doc: Document) -> list[Document] | None:
         notes_end = end
         notes: list[str] = []
         moving = True
-        for index in range(end, len(lines)):
+        # 주석 대장이 있으면 주석 범위를 비운다: 표 뒤 글은 모두 글 청크에 남고 주석은 대장으로 복사한다(#337)
+        note_range_end = len(lines) if notes_ledger is None else end
+        for index in range(end, note_range_end):
             line = lines[index]
             if not line.strip() or _EMPTY_HEADING_LINE.match(line):
                 continue
@@ -1720,17 +1732,18 @@ def _merge_short_chunks(docs: list[Document]) -> list[Document]:
     return merged
 
 
-def _apply_overlap(docs: list[Document]) -> list[Document]:
+def _apply_overlap(docs: list[Document], notes_ledger: NotesLedger | None = None) -> list[Document]:
     """
     이전 청크의 마지막 완성 line들을 다음 청크 앞에 prepend하는 수동 overlap 후처리.
     표가 청크 경계에서 끊기면 이전 청크의 활성 table header block도 함께 prepend한다.
     일반 겹침은 글 청크끼리만 붙인다. 표 청크 뒤 글 청크의 주석(제목 줄이나 표 전까지)은 표 청크에도 붙인다(#331, #333).
+    주석 대장(notes_ledger)이 있으면 그 주석을 붙이지 않는다(대장 주석은 표 번호를 매긴 뒤 복사한다, #337).
     RecursiveCharacterTextSplitter의 내장 overlap은 서로 다른 헤더 구간 간에
     작동하지 않으므로 전체 청크 리스트에 수동으로 적용한다. 문자 중간을 자르지 않는다.
     """
     overlapped: list[Document] = []
     for i, doc in enumerate(docs):
-        following_table_context = _select_following_table_context(docs, i)
+        following_table_context = _select_following_table_context(docs, i) if notes_ledger is None else ""
         content_text = doc.page_content
         if following_table_context and following_table_context not in content_text:
             content_text = f"{content_text}\n\n{following_table_context}"
@@ -1776,7 +1789,10 @@ def _apply_overlap(docs: list[Document]) -> list[Document]:
 DOCUMENT_METADATA_KEYS = ("ledger_id", "source_url", "posted_at", "academic_year", "category_id", "category")
 # 검색 제외 문서 표시(#299). 이 문서는 표를 조회하는 source_blocks에만 있고 검색기가 읽는 컬렉션에는 없다
 SEARCH_EXCLUDED_METADATA_KEY = "search_excluded"
-INDEXER_OWNED_METADATA_KEYS = frozenset({"document_id", "source", "chunk_index", SEARCH_EXCLUDED_METADATA_KEY, *DOCUMENT_METADATA_KEYS})
+INDEXER_OWNED_METADATA_KEYS = frozenset({
+    "document_id", "source", "chunk_index", SEARCH_EXCLUDED_METADATA_KEY, NOTES_REVIEWED_METADATA_KEY,
+    TABLE_NOTES_METADATA_KEY, *DOCUMENT_METADATA_KEYS,
+})
 
 
 def _document_metadata_from_form(
@@ -2381,11 +2397,14 @@ def _build_index_documents(
     page_lookup: list[dict],
     opendataloader_json_artifacts: OpenDataLoaderJsonIndexArtifacts | None = None,
     loader_docs: list[Document] | None = None,
+    notes_ledger: NotesLedger | None = None,
 ) -> tuple[list[Document], list[Document], list[Document], float, int]:
     """원본 청크, 검색용 table fact, source block, retrieval chunk 문서를 함께 만든다.
 
     loader_docs(청크로 나누기 전 로더 글)를 주면 문서 안 표에 번호를 매겨, 표 조각이 든 항목의 메타데이터에
     `table_numbers`(정수 배열)를 더한다. 글·id·항목 수는 바뀌지 않는다(#269).
+    주석 대장(notes_ledger, #337)을 주면 번호를 매긴 뒤 대장의 주석 줄을 표 청크에 복사하고, 복사한 줄을 `table_notes`에,
+    대장으로 정한 문서임을 모든 항목의 `notes_reviewed`에 남긴다. 못 넣은 대장 줄은 notes_ledger.missing에 모인다.
     """
     index_docs: list[Document] = []
     source_docs: list[Document] = []
@@ -2404,6 +2423,22 @@ def _build_index_documents(
         numbering = _number_index_tables(
             loader_docs, final_docs, raw_metadatas, document_id, opendataloader_json_artifacts
         )
+
+    chunk_notes: list[list[str]] = [[] for _ in final_docs]
+    if notes_ledger is not None:
+        # 표 번호는 대장 주석을 복사하기 전 글로 매긴다(대장의 표 번호가 가리키는 표와 같게)
+        chunk_numbers = [
+            numbering.numbers_for_chunk(f"{document_id}_{chunk_index}") if numbering is not None else []
+            for chunk_index in range(len(final_docs))
+        ]
+        noted_texts, chunk_notes = apply_notes_ledger([doc.page_content for doc in final_docs], chunk_numbers, notes_ledger)
+        final_docs = [
+            doc if text == doc.page_content else Document(page_content=text, metadata=doc.metadata)
+            for doc, text in zip(final_docs, noted_texts)
+        ]
+        for chunk_index, metadata in enumerate(raw_metadatas):
+            metadata[NOTES_REVIEWED_METADATA_KEY] = True
+            metadata.update(chunk_notes_metadata(chunk_notes[chunk_index]))
 
     for chunk_index, doc in enumerate(final_docs):
         raw_metadata = raw_metadatas[chunk_index]
@@ -2454,11 +2489,19 @@ def _build_index_documents(
                 _with_table_numbers(doc, numbering.numbers_for_block(str(doc.metadata.get("parent_chunk_id"))))
                 for doc in odl_table_fact_docs
             ]
+        if notes_ledger is not None:
+            odl_source_docs = [_with_notes_reviewed(doc) for doc in odl_source_docs]
+            odl_table_fact_docs = [_with_notes_reviewed(doc) for doc in odl_table_fact_docs]
         source_docs.extend(odl_source_docs)
         index_docs.extend(odl_table_fact_docs)
         table_fact_count += len(opendataloader_json_artifacts.table_fact_docs)
 
     return index_docs, source_docs, retrieval_docs, page_match_elapsed, table_fact_count
+
+
+def _with_notes_reviewed(doc: Document) -> Document:
+    """글은 그대로 두고 대장으로 주석을 정한 문서 표시만 더한 새 Document(#337)."""
+    return Document(page_content=doc.page_content, metadata={**doc.metadata, NOTES_REVIEWED_METADATA_KEY: True})
 
 
 def _document_format_from_filename(filename: str) -> str:
@@ -2579,6 +2622,7 @@ def _store_document_chunks(
     opendataloader_json_artifacts: OpenDataLoaderJsonIndexArtifacts | None = None,
     document_metadata: dict | None = None,
     loader_docs: list[Document] | None = None,
+    notes_ledger: NotesLedger | None = None,
 ) -> tuple[float, float, float, int, int, int]:
     """
     문서 청크를 batch embedding 후 ChromaDB에 batch 저장한다.
@@ -2594,6 +2638,7 @@ def _store_document_chunks(
         page_lookup,
         opendataloader_json_artifacts,
         loader_docs,
+        notes_ledger,
     )
     _apply_document_metadata([*index_docs, *source_docs, *retrieval_docs], document_metadata)
     if (document_metadata or {}).get(SEARCH_EXCLUDED_METADATA_KEY):
@@ -2904,8 +2949,12 @@ async def _run_upload_pipeline(
     filename: str,
     document_id: int,
     document_metadata: dict | None = None,
+    notes_ledger: NotesLedger | None = None,
 ) -> int:
-    """문서 전처리 파이프라인: 로딩 → 정규화 → Two-Pass 청킹 → overlap → 임베딩 → ChromaDB 저장"""
+    """문서 전처리 파이프라인: 로딩 → 정규화 → Two-Pass 청킹 → overlap → 임베딩 → ChromaDB 저장
+
+    주석 대장(notes_ledger, #337)을 주면 표의 주석을 대장으로 정하고, 못 넣은 대장 줄을 notes_ledger.missing에 남긴다.
+    """
 
     def _execute() -> int:
         total_start = time.perf_counter()
@@ -2959,7 +3008,7 @@ async def _run_upload_pipeline(
 
         # Two-Pass 청킹 + 연속 중복 line 정리 + 수동 overlap 후처리
         split_start = time.perf_counter()
-        split_docs = _split_loaded_documents(normalized_docs)
+        split_docs = _split_loaded_documents(normalized_docs, notes_ledger)
         split_elapsed = time.perf_counter() - split_start
         _log_chunk_stats(document_id, filename, "split", split_docs)
 
@@ -2975,7 +3024,7 @@ async def _run_upload_pipeline(
         _log_chunk_stats(document_id, filename, "merged", merged_docs)
 
         overlap_start = time.perf_counter()
-        final_docs = _apply_overlap(merged_docs)
+        final_docs = _apply_overlap(merged_docs, notes_ledger)
         overlap_elapsed = time.perf_counter() - overlap_start
         _log_chunk_stats(document_id, filename, "final", final_docs)
         _set_document_progress(document_id, 30, "chunking", f"청킹을 완료했습니다. ({len(final_docs)} chunks)")
@@ -2989,7 +3038,13 @@ async def _run_upload_pipeline(
             opendataloader_json_artifacts,
             document_metadata,
             loader_docs=raw_docs,
+            notes_ledger=notes_ledger,
         )
+        if notes_ledger is not None:
+            logger.info("[notes_ledger] document_id=%s missing=%s", document_id, len(notes_ledger.missing))
+            for missing in notes_ledger.missing:
+                logger.info("[notes_ledger_missing] document_id=%s table=%s side=%s reason=%s line=%s",
+                            document_id, missing.table, missing.side, missing.reason, missing.line[:80])
         _set_document_progress(document_id, 95, "chroma", "벡터 저장을 마무리하고 있습니다.")
         total_elapsed = time.perf_counter() - total_start
         logger.info(
@@ -3040,9 +3095,12 @@ async def upload_document(
     category_id: int | None = Form(None),
     category: str | None = Form(None),
     search_excluded: bool = Form(False),
+    notes_ledger: str | None = Form(None),
 ):
     """
     문서 하나를 색인한다. search_excluded가 참이면 표 조회와 표 목록 조회만 되고 어느 검색에도 나오지 않는 문서로 넣는다(#299).
+    notes_ledger(주석 대장, JSON 글, #337)를 주면 표의 주석을 기호 규칙 대신 대장으로 정하고, 응답에 원문에서 못 찾아 넣지
+    못한 대장 줄 수(notes_ledger_missing)를 더한다. 주지 않으면 응답과 색인이 지금과 같다.
     """
     _set_document_progress(document_id, 0, "upload", "파일 업로드를 준비하고 있습니다.")
     filename = file.filename or "upload"
@@ -3050,6 +3108,10 @@ async def upload_document(
     document_metadata = _document_metadata_from_form(
         ledger_id, source_url, posted_at, academic_year, category_id, category, search_excluded
     )
+    try:
+        ledger = parse_notes_ledger(notes_ledger)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
@@ -3078,13 +3140,16 @@ async def upload_document(
     )
 
     try:
-        chunk_count = await _run_upload_pipeline(tmp_path, filename, document_id, document_metadata)
+        chunk_count = await _run_upload_pipeline(tmp_path, filename, document_id, document_metadata, notes_ledger=ledger)
         _set_document_progress(document_id, 100, "completed", "문서 처리가 완료되었습니다.", status="completed")
-        return {
+        response = {
             "status": "success",
             "filename": filename,
             "chunks": chunk_count
         }
+        if ledger is not None:
+            response["notes_ledger_missing"] = len(ledger.missing)
+        return response
     except UnsupportedDocumentError as error:
         # 암호·배포용 HWP처럼 내용을 읽을 수 없는 문서: 이유를 진행률과 응답에 그대로 남긴다
         logger.warning("[upload] document_id=%s filename=%s unsupported: %s", document_id, filename, error)

@@ -110,7 +110,7 @@ def test_upload_endpoint_passes_form_metadata_to_pipeline(monkeypatch):
 
     captured = {}
 
-    async def fake_pipeline(tmp_path, filename, document_id, document_metadata=None):
+    async def fake_pipeline(tmp_path, filename, document_id, document_metadata=None, notes_ledger=None):
         captured.update(filename=filename, document_id=document_id, metadata=document_metadata)
         return 1
 
