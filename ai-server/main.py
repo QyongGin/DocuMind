@@ -726,6 +726,15 @@ def _chunk_block_type(text: str) -> str:
     return "table" if has_table_rows(text) else "text"
 
 
+# 글자 없는 제목 줄(#만 있는 줄). PDF 파서가 표 뒤 주석을 이 줄 사이에 두는 일이 있어 주석 범위의 경계로 보지 않는다(#335)
+_EMPTY_HEADING_LINE = re.compile(r"^\s*#+\s*$")
+
+
+def _closes_note_range(line: str) -> bool:
+    """표 뒤 주석 범위를 닫는 제목 줄인가. 글자 있는 제목 줄만 닫는다(표로 보는 덩어리는 호출하는 쪽이 본다, #335)."""
+    return bool(TABLE_BLOCK_HEADING.match(line)) and not _EMPTY_HEADING_LINE.match(line)
+
+
 def _table_line_runs(lines: list[str]) -> list[tuple[int, int]]:
     """표 줄이 이어진 덩어리 가운데 표로 보는 것(두 행·두 열 이상)의 (시작, 끝) 줄 번호. 끝은 마지막 표 줄 다음."""
     runs: list[tuple[int, int]] = []
@@ -770,8 +779,9 @@ def _split_section_by_tables(doc: Document) -> list[Document] | None:
         out.extend(_split_large_chunk_preserving_tables(piece) if len(text) > CHUNK_SIZE else [piece])
 
     position = 0
+    run_starts = {start for start, _ in runs}
     for start, end in runs:
-        heading = next((lines[index] for index in range(start - 1, -1, -1) if TABLE_BLOCK_HEADING.match(lines[index])), "")
+        heading = next((lines[index] for index in range(start - 1, -1, -1) if _closes_note_range(lines[index])), "")
         # 표 바로 앞 짧은 줄: 제목 줄이나 앞 표에 닿기 전까지, 글자 수 한도 안에서
         caption_start, caption_chars = start, 0
         for index in range(start - 1, position - 1, -1):
@@ -784,7 +794,8 @@ def _split_section_by_tables(doc: Document) -> list[Document] | None:
             if caption_chars > TABLE_CHUNK_CAPTION_MAX_CHARS:
                 break
             caption_start = index
-        # 표 뒤 주석: 근거 블록 조립과 같은 범위(다음 표나 제목 줄 전까지)의 주석 표시 줄과 범례 줄.
+        # 표 뒤 주석: 근거 블록 조립과 같은 범위(다음 표나 글자 있는 제목 줄 전까지)의 주석 표시 줄과 범례 줄.
+        # 표가 아닌 표 줄 모양(한 칸 상자 등)은 글로 보고, 글자 없는 제목 줄은 건너뛴다(#335).
         # 주석이 아닌 글 줄이 나오기 전까지(notes_end)는 표 청크로 옮기고, 그 뒤의 주석 줄은 복사한다
         legends = table_legend_lines(lines, end, table_marker_symbols(lines[start:end]))
         notes_end = end
@@ -792,9 +803,9 @@ def _split_section_by_tables(doc: Document) -> list[Document] | None:
         moving = True
         for index in range(end, len(lines)):
             line = lines[index]
-            if not line.strip():
+            if not line.strip() or _EMPTY_HEADING_LINE.match(line):
                 continue
-            if TABLE_ROW_LINE.match(line) or TABLE_BLOCK_HEADING.match(line):
+            if index in run_starts or _closes_note_range(line):
                 break
             if index in legends or is_table_note_line(line):
                 notes.append(line)
@@ -970,14 +981,18 @@ def _is_table_like_document(doc: Document) -> bool:
 
 
 def _select_notes_from_start(table_text: str, text: str) -> str:
-    """표 뒤 글의 표 주석 줄. 근거 블록 조립의 주석 규칙과 범위(제목 줄이나 표 전까지의 주석 표시 줄, 그 표의 기호 범례 줄)를 쓴다(#331, #333)."""
+    """표 뒤 글의 표 주석 줄. 근거 블록 조립의 주석 규칙과 범위(표나 글자 있는 제목 줄 전까지의 주석 표시 줄, 그 표의 기호 범례 줄)를 쓴다.
+
+    표가 아닌 표 줄 모양(한 칸 상자 등)은 범위를 닫지 않고, 글자 없는 제목 줄은 건너뛴다(#331, #333, #335).
+    """
     lines = text.split("\n")
     legends = table_legend_lines(lines, 0, table_marker_symbols(table_text.split("\n")))
+    run_starts = {start for start, _ in _table_line_runs(lines)}
     selected: list[str] = []
     for index, line in enumerate(lines):
-        if not line.strip():
+        if not line.strip() or _EMPTY_HEADING_LINE.match(line):
             continue
-        if TABLE_ROW_LINE.match(line) or TABLE_BLOCK_HEADING.match(line):
+        if index in run_starts or _closes_note_range(line):
             break
         if index in legends or is_table_note_line(line):
             selected.append(line.strip())
