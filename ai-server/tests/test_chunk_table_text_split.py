@@ -95,8 +95,10 @@ def test_caption_line_before_table_and_notes_after_table_go_into_table_chunk():
     ])
 
     assert _chunks(text) == [
+        # 표 앞 짧은 줄은 표 청크에 복사하고 글 청크에도 남긴다(#333)
         ("text", ["## 2. 모집인원",
-                  "아래 표는 2027학년도 정원내 모집인원입니다. 학과별 인원은 입학처 공지에 따라 바뀔 수 있으니 꼭 확인하세요."]),
+                  "아래 표는 2027학년도 정원내 모집인원입니다. 학과별 인원은 입학처 공지에 따라 바뀔 수 있으니 꼭 확인하세요.",
+                  "<표 1> 학과별 모집인원 (단위: 명)"]),
         ("table", ["## 2. 모집인원", "<표 1> 학과별 모집인원 (단위: 명)", *QUOTA_TABLE,
                    "※ 정원외 인원은 따로 뽑습니다.", "♣ 표시는 야간 과정이 있는 학과입니다."]),
         ("text", ["지원 자격은 3절을 보세요."]),
@@ -197,3 +199,161 @@ def test_block_type_reaches_source_blocks_and_retrieval_chunks():
         assert [d.metadata.get("block_type") for d in group] == ["text", "table"]
     # 글 청크에는 표 번호가 없고 표 청크에만 있다
     assert [d.metadata.get("table_numbers") for d in source_docs] == [None, [1]]
+
+
+# ---------------------------------------------------------------- 시험 실행 뒤 고친 규칙(#333)
+
+
+def _index(text: str, filename: str = "가나대학 안내.md", document_id: int = 7):
+    """업로드와 같은 순서로 청크를 만들고 원문 블록(source_blocks에 넣는 것)까지 만든다."""
+    import main
+
+    docs = main._normalize_loaded_documents([Document(page_content=text, metadata={})])
+    final = main._apply_overlap(main._merge_short_chunks(main._dedupe_chunk_documents(main._split_loaded_documents(docs))))
+    _, source_docs, _, _, _ = main._build_index_documents(final, filename, document_id, [], loader_docs=docs)
+    return source_docs
+
+
+def _lines(doc: Document) -> list[str]:
+    return [line.rstrip() for line in doc.page_content.split("\n")]
+
+
+def _note_block_lines(source_docs: list[Document], chunk_id: str, monkeypatch) -> list[str]:
+    """서버의 표 블록 조립으로 근거 블록을 만들고 「표 아래 주석:」 아래 줄을 돌려준다(원문 블록은 메모리 Chroma에)."""
+    import chromadb
+    import main
+
+    collection = chromadb.EphemeralClient().get_or_create_collection(f"source_blocks_split_{id(source_docs)}")
+    for doc in source_docs:
+        meta = {key: value for key, value in doc.metadata.items() if value is not None and value != []}
+        collection.add(ids=[f"{meta['source_parent_chunk_id']}_source"], documents=[doc.page_content],
+                       embeddings=[[0.0]], metadatas=[meta])
+    monkeypatch.setattr(main, "source_block_collection", collection)
+    monkeypatch.setattr(main, "TABLE_BLOCK_ENABLED", True)
+    monkeypatch.setattr(main, "TABLE_BLOCK_FILL_ENABLED", False)
+    monkeypatch.setattr(main, "PROMPT_DATE_LINES_ENABLED", False)
+    hit = next(doc for doc in source_docs if doc.metadata["source_parent_chunk_id"] == chunk_id)
+    meta = {**hit.metadata, "chunk_role": "raw"}
+    question = "가나대학 등록금 분할납부 일정 알려줘"
+    result = main._build_table_block_prompt(None, question, None, [hit.page_content], [meta], [chunk_id], 8,
+                                            main._analyze_query(question))
+    assert "표 아래 주석:" in result.context
+    tail = result.context.split("표 아래 주석:\n", 1)[1]
+    return [line.rstrip() for line in tail.split("\n") if line.strip()]
+
+
+def test_short_line_before_table_is_copied_and_text_chunk_is_not_cut():
+    # 표 앞 글 끝의 짧은 줄(50자 이하)은 표 청크에 복사하고 글 청크에도 남긴다. 글 청크 끝이 잘리지 않는다
+    long_line = "기숙사 신청은 가나대학 포털에서 합니다. 신청 기간이 지나면 받지 않으며 선발 결과는 문자로 알립니다."
+    short_line = "방문 접수는 평일 9시부터 17시까지입니다."
+    text = "\n".join(["## 3. 기숙사 신청", "", long_line, short_line, "", *DORM_TABLE])
+
+    assert _chunks(text) == [
+        ("text", ["## 3. 기숙사 신청", long_line, short_line]),
+        ("table", ["## 3. 기숙사 신청", short_line, *DORM_TABLE]),
+    ]
+
+
+def test_note_after_text_line_is_copied_into_table_chunk_and_assembled(monkeypatch):
+    # 표 뒤 주석 범위는 조립과 같다: 다음 표나 제목 줄 전까지의 주석 표시 줄 전부.
+    # 표에 붙은 주석은 표 청크로 옮기고, 글 줄 뒤에 떨어진 주석은 표 청크에 복사하고 글 청크에도 남긴다
+    after_text = "납부 확인은 가나대학 포털에서 할 수 있습니다. 분할납부를 취소하려면 재무팀에 알리고 남은 금액을 한 번에 냅니다."
+    text = "\n".join([
+        "## 1. 분할납부 기간", "",
+        *FEE_TABLE, "",
+        "※ 회차를 놓치면 다음 회차에 함께 냅니다.", "",
+        after_text,
+        "※ 환불은 학기 시작 전까지만 됩니다.", "",
+        "## 2. 신청 방법", "",
+        "가나대학 포털에서 신청서를 내고 학생지원팀 승인을 받습니다.",
+        "※ 신청서는 학기마다 한 번만 냅니다.",
+    ])
+
+    assert _chunks(text) == [
+        ("table", ["## 1. 분할납부 기간", *FEE_TABLE,
+                   "※ 회차를 놓치면 다음 회차에 함께 냅니다.", "※ 환불은 학기 시작 전까지만 됩니다."]),
+        ("text", [after_text, "※ 환불은 학기 시작 전까지만 됩니다."]),
+        ("text", ["## 2. 신청 방법", "가나대학 포털에서 신청서를 내고 학생지원팀 승인을 받습니다.",
+                  "※ 신청서는 학기마다 한 번만 냅니다."]),
+    ]
+
+    source_docs = _index(text)
+    table_id = next(doc.metadata["source_parent_chunk_id"] for doc in source_docs if doc.metadata.get("table_numbers"))
+    notes = _note_block_lines(source_docs, table_id, monkeypatch)
+    assert notes[:2] == ["※ 회차를 놓치면 다음 회차에 함께 냅니다.", "※ 환불은 학기 시작 전까지만 됩니다."]
+    assert "※ 신청서는 학기마다 한 번만 냅니다." not in notes
+
+
+def test_note_after_text_on_next_page_is_copied_into_table_chunk():
+    # 쪽을 넘어 표 뒤 글 청크에 오는 주석: 글 줄 뒤에 떨어진 주석도 표 청크에 붙는다(제목 줄 전까지)
+    import main
+
+    after_text = "납부 확인은 가나대학 포털에서 할 수 있습니다. 분할납부를 취소하려면 재무팀에 알리고 남은 금액을 한 번에 냅니다."
+    pages = [
+        Document(page_content="## 1. 분할납부 기간\n\n" + "\n".join(FEE_TABLE), metadata={"page": 1}),
+        Document(page_content="\n".join([after_text, "※ 환불은 학기 시작 전까지만 됩니다.", "",
+                                         "## 2. 신청 방법", "", "※ 신청서는 학기마다 한 번만 냅니다."]),
+                 metadata={"page": 2}),
+    ]
+    docs = main._normalize_loaded_documents(pages)
+    final = main._apply_overlap(main._merge_short_chunks(main._dedupe_chunk_documents(main._split_loaded_documents(docs))))
+
+    table = next(doc for doc in final if doc.metadata.get("block_type") == "table")
+    assert _lines(table)[-1] == "※ 환불은 학기 시작 전까지만 됩니다."
+    assert "※ 신청서는 학기마다 한 번만 냅니다." not in _lines(table)
+
+
+SUPPORT_TABLE = [
+    "| 구분 | 지원 금액 |",
+    "| --- | --- |",
+    "| 교재비 | 100000 |",
+    "| 교통비 | 50000 |",
+]
+
+
+def test_two_short_tables_in_a_row_stay_two_chunks_with_one_number_each():
+    # 짧은 청크 합치기는 글 청크끼리만 한다. 짧은 표 청크 둘은 합치지 않는다
+    text = "\n".join([
+        "## 4. 학생 지원", "",
+        "<표 1> 기숙사 비용", "", *DORM_TABLE, "",
+        "<표 2> 생활 지원", "", *SUPPORT_TABLE,
+    ])
+
+    source_docs = _index(text)
+
+    assert [(doc.metadata.get("block_type"), doc.metadata.get("table_numbers")) for doc in source_docs] == [
+        ("table", [1]), ("table", [2]),
+    ]
+    assert [_lines(doc) for doc in source_docs] == [
+        ["## 4. 학생 지원", "<표 1> 기숙사 비용", *DORM_TABLE],
+        ["## 4. 학생 지원", "<표 2> 생활 지원", *SUPPORT_TABLE],
+    ]
+
+
+def test_table_chunk_after_table_chunk_gets_no_general_overlap():
+    # 일반 겹침(80자)은 글 청크끼리만 붙인다. 앞 표 청크 끝의 주석이 다음 표 청크 앞에 붙지 않는다
+    text = "\n".join([
+        *DORM_TABLE, "",
+        "※ 기숙사비는 한 학기 금액이며 식비는 따로 냅니다.", "",
+        "<표 2> 생활 지원", "", *SUPPORT_TABLE,
+    ])
+
+    assert _chunks(text) == [
+        ("table", [*DORM_TABLE, "※ 기숙사비는 한 학기 금액이며 식비는 따로 냅니다."]),
+        ("table", ["<표 2> 생활 지원", *SUPPORT_TABLE]),
+    ]
+
+
+def test_text_chunks_still_get_general_overlap():
+    # 글 청크끼리의 일반 겹침은 그대로다
+    import main
+
+    para = "가나대학 도서관은 평일 9시부터 22시까지 엽니다. 시험 기간에는 24시간 엽니다. 열람실 좌석은 앱으로 예약합니다. "
+    text = "# 가나대학 도서관 이용 안내\n\n" + para * 12
+    docs = main._normalize_loaded_documents([Document(page_content=text, metadata={})])
+    final = main._apply_overlap(main._merge_short_chunks(main._dedupe_chunk_documents(main._split_loaded_documents(docs))))
+
+    assert len(final) >= 2
+    assert {doc.metadata.get("block_type") for doc in final} == {"text"}
+    tail = final[0].page_content.rstrip()[-20:]
+    assert tail in final[1].page_content[: main.CHUNK_OVERLAP + 40]
