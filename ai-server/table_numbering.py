@@ -79,8 +79,10 @@ def _pipe_cells(line: str) -> list[str]:
 
 
 def _squash(text: str) -> str:
-    """비교용: 줄바꿈 표시(<br>)와 공백을 모두 뺀다."""
-    return re.sub(r"\s+", "", re.sub(r"<br\s*/?>", "", text or "", flags=re.I))
+    """비교용: 줄바꿈 표시(<br>), 공백, PDF 글자 층의 빈 문자(NUL)를 모두 뺀다.
+
+    어댑터는 표 원문 블록을 만들 때 칸 글의 NUL을 공백으로 바꾸므로, JSON 칸 글 쪽에서도 지워야 둘의 글이 맞는다."""
+    return re.sub(r"\s+", "", re.sub(r"<br\s*/?>", "", (text or "").replace("\x00", ""), flags=re.I))
 
 
 def _row_key(line: str) -> str:
@@ -141,7 +143,9 @@ def _text_of(node: Any) -> str:
 
 
 def _json_tables(page_data: Mapping[str, Any]) -> list[dict]:
-    """쪽 JSON의 표: id, 다음 표 id, 칸 글."""
+    """쪽 JSON의 표: id, 다음 표 id, 칸 글.
+
+    목록 항목(안쪽 목록 포함) 아래 표도 찾는다. 어댑터가 그 표로도 표 원문 블록을 만들기 때문이다. 표 칸 안은 들어가지 않는다."""
     out: list[dict] = []
 
     def walk(nodes: Iterable[Any]) -> None:
@@ -153,6 +157,9 @@ def _json_tables(page_data: Mapping[str, Any]) -> list[dict]:
                 out.append({"id": node.get("id"), "next": node.get("next table id"), "texts": texts})
             else:
                 walk(node.get("kids") or [])
+                items = node.get("list items") or node.get("items") or []
+                if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+                    walk(items)
 
     walk(page_data.get("kids") or [])
     return out

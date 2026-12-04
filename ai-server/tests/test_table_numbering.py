@@ -262,6 +262,53 @@ def test_opendataloader_source_blocks_and_table_facts_get_json_table_number():
     assert all("table_numbers" not in d.metadata for d in artifacts.source_docs + artifacts.table_fact_docs)
 
 
+def _list_and_null_inputs(main):
+    """목록 항목 아래 든 표(1쪽)와 칸 글에 빈 문자(NUL)가 낀 표(2쪽). PDF 글자 층에서 실제로 나오는 두 모양(#329)."""
+    exam = [["구분", "일시", "장소"], ["면접고사", "10월 5일", "가나관 101호"], ["실기고사", "10월 6일", "가나관 202호"]]
+    refund = [["구분", "반환 금액"], ["입학 전 포기", "전액"], ["입학 후 포기", "수업료의 절반"]]
+    nul_refund = [["\x00".join(cell) for cell in row] for row in refund]
+    pages = [
+        Document(page_content=json.dumps({"page number": 1, "kids": [
+            {"type": "list", "id": 1, "list items": [
+                {"type": "list item", "id": 2, "content": "1. 전형 일정", "kids": [_json_table(3, exam)]},
+            ]},
+        ]}, ensure_ascii=False), metadata={"page": 1}),
+        Document(page_content=json.dumps({"page number": 2, "kids": [_json_table(4, nul_refund)]}, ensure_ascii=False),
+                 metadata={"page": 2}),
+    ]
+    artifacts = main._build_opendataloader_json_index_artifacts(pages, "가나대학 모집요강.pdf", 7)
+
+    def markdown(rows):
+        head, *body = rows
+        return "\n".join(["| " + " | ".join(head) + " |", "| " + " | ".join("---" for _ in head) + " |",
+                          *("| " + " | ".join(row) + " |" for row in body)])
+
+    loader_docs = [
+        Document(page_content="1. 전형 일정\n\n" + markdown(exam), metadata={"page": 1}),
+        Document(page_content="## 등록금 반환\n\n" + markdown(refund), metadata={"page": 2}),
+    ]
+    final_docs = [Document(page_content=doc.page_content, metadata={}) for doc in loader_docs]
+    return artifacts, loader_docs, final_docs
+
+
+def test_table_under_list_item_and_table_with_null_chars_get_numbers():
+    import main
+
+    artifacts, loader_docs, final_docs = _list_and_null_inputs(main)
+    index_docs, source_docs, _, _, _ = main._build_index_documents(
+        final_docs, "가나대학 모집요강.pdf", 7, [], artifacts, loader_docs=loader_docs
+    )
+
+    odl = {d.metadata.get("page_start"): d.metadata.get("table_numbers") for d in source_docs
+           if d.metadata.get("parser_name") == main.OPENDATALOADER_JSON_TABLE_FACT_SOURCE}
+    raw = [d.metadata.get("table_numbers") for d in source_docs if d.metadata.get("parser_name") is None]
+    assert raw == [[1], [2]]
+    # 표 원문 블록은 같은 쪽 마크다운 표와 같은 번호를 받는다(번호 없는 블록이 없다)
+    assert odl == {1: [1], 2: [2]}
+    facts = [d for d in index_docs if d.metadata.get("table_fact_source") == main.OPENDATALOADER_JSON_TABLE_FACT_SOURCE]
+    assert facts and all(d.metadata.get("table_numbers") in ([1], [2]) for d in facts)
+
+
 def test_chroma_accepts_table_numbers_and_finds_every_piece_of_one_table():
     import main
 
