@@ -22,7 +22,8 @@ import java.util.stream.Stream;
  *
  * <p>출처 번호({@code [출처 N]}, {@code (출처 N)})를 지우고, 답이 쓴 근거(N번째 출처)의 문서 게시 정보로 참고한 문서를 만든다.
  * 거절 문장만 있는 답에는 정해 둔 안내를 붙이고 참고한 문서를 보이지 않는다. 확인 줄로 시작하고 결론 줄이 있는 답은
- * 결론 줄머리 뒤의 글만 보인다({@link WorkingLines}). 표 안내 문장이 있는 답은 쓴 근거의 표를 보여 줄 표로 고른다. 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
+ * 결론 줄머리 뒤의 글만 보인다({@link WorkingLines}). 답이 쓴 근거가 표 블록(표 번호가 있는 블록)이면 그 표를 보여 줄 표로 고른다.
+ * 답 글에 표 안내 문장이 있는지는 보지 않는다(표 블록을 인용하고 값을 글로 답해도 화면에 원본 표가 나와야 한다). 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
  * 출처 목록이면 결과가 같아서, 대화 기록을 다시 열 때도 저장한 원문으로 다시 만든다.</p>
  */
 @Component
@@ -55,7 +56,6 @@ public class ScreenAnswerMaker {
     private final DocumentRepository documentRepository;
     private final String refusalSentence;
     private final RefusalGuidance refusalGuidance;
-    private final String tablePointerSentence;
 
     /**
      * @param documentRepository 참고한 문서의 게시 정보를 읽는다
@@ -63,18 +63,15 @@ public class ScreenAnswerMaker {
      * @param retryHint          정해 둔 안내: 다시 묻는 방법
      * @param contactLabel       정해 둔 안내: 문의처 안내 이름
      * @param contactUrl         정해 둔 안내: 문의처 안내 주소
-     * @param tablePointerSentence 모델이 학습으로 쓰는 표 안내 문장. 화면용 답에 이 문장이 있을 때만 표를 붙인다. 비어 있으면 붙이지 않는다
      */
     public ScreenAnswerMaker(DocumentRepository documentRepository,
                              @Value("${chat.answer.refusal-sentence}") String refusalSentence,
                              @Value("${chat.answer.retry-hint}") String retryHint,
                              @Value("${chat.answer.contact-label}") String contactLabel,
-                             @Value("${chat.answer.contact-url}") String contactUrl,
-                             @Value("${chat.answer.table-pointer-sentence}") String tablePointerSentence) {
+                             @Value("${chat.answer.contact-url}") String contactUrl) {
         this.documentRepository = documentRepository;
         this.refusalSentence = refusalSentence.strip();
         this.refusalGuidance = new RefusalGuidance(retryHint, contactLabel, contactUrl);
-        this.tablePointerSentence = comparable(tablePointerSentence);
     }
 
     /**
@@ -111,7 +108,7 @@ public class ScreenAnswerMaker {
         Map<Long, Document> documents = activeDocuments(
                 citedSources.stream().flatMap(source -> documentId(source).stream()).distinct().toList());
         return new ScreenAnswer(text, references(documents), null, List.copyOf(cited), findLinks(text),
-                workingLinesRemoved, pointsToTable(text) ? tableRefs(citedSources, documents) : List.of(),
+                workingLinesRemoved, tableRefs(citedSources, documents),
                 List.copyOf(documents.keySet()));
     }
 
@@ -198,17 +195,7 @@ public class ScreenAnswerMaker {
         return List.copyOf(byLink.values());
     }
 
-    // 표 안내 문장이 있는 답인지. 표가 든 근거를 쓴 보통 답에 표가 붙지 않게 한다
-    private boolean pointsToTable(String text) {
-        return !tablePointerSentence.isEmpty() && comparable(text).contains(tablePointerSentence);
-    }
-
-    // 공백과 마침표를 지운 글. 모델이 띄어쓰기나 끝 마침표를 달리 써도 같은 문장으로 본다
-    private static String comparable(String text) {
-        return text.replaceAll("[\\s.]", "");
-    }
-
-    // 보여 줄 표: 답이 쓴 근거에 든 표(나온 순서, 같은 표는 한 번). 지운 문서의 표는 참고한 문서에 없으므로 뺀다
+    // 보여 줄 표: 답이 쓴 근거 가운데 표 블록의 표(나온 순서, 같은 표는 한 번). 글 블록은 표 번호가 없어 고르지 않는다. 지운 문서의 표는 참고한 문서에 없으므로 뺀다
     private List<TableRef> tableRefs(List<Map<String, Object>> citedSources, Map<Long, Document> documents) {
         return citedSources.stream()
                 .flatMap(source -> documentId(source).map(documents::get).stream()

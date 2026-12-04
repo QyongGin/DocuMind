@@ -34,7 +34,7 @@ class ScreenAnswerMakerTest {
 
     private final DocumentRepository documentRepository = mock(DocumentRepository.class);
     private final ScreenAnswerMaker maker = new ScreenAnswerMaker(documentRepository, REFUSAL,
-            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), POINTER);
+            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl());
 
     @Test
     @DisplayName("답이 있을 때: 출처 번호를 지우고 그 근거로 참고한 문서를 만든다")
@@ -316,8 +316,26 @@ class ScreenAnswerMakerTest {
     }
 
     @Test
-    @DisplayName("보여 줄 표: 표 안내 문장이 있는 답에만 붙인다. 뒤에 안내 글이 이어지거나 공백, 마침표가 달라도 같다")
-    void tableRefsNeedPointerSentence() {
+    @DisplayName("보여 줄 표: 표 블록을 인용하면 표 안내 문장이 없어도 붙인다(값을 글로 답한 답, 확인 줄이 있는 답)")
+    void tableRefsWithoutPointerSentence() {
+        given(post(1L, "2027학년도 모집요강"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L, 7));
+
+        for (String answer : List.of(
+                "가나학과의 모집 인원은 40명입니다.",
+                "모집 인원은 표에서 확인할 수 있습니다.",
+                "고른 표: 아래 표에서 확인하세요.\n결론: 가나학과의 모집 인원은 40명입니다.")) {
+            ScreenAnswer screen = maker.make(answer + "\n\n[출처 1]", sources);
+            assertEquals(List.of(new TableRef(1L, 7)), screen.tableRefs(), answer);
+        }
+        // 답 글은 모델이 쓴 그대로 둔다(표 안내 문장으로 바꾸지 않는다)
+        assertEquals("가나학과의 모집 인원은 40명입니다.",
+                maker.make("가나학과의 모집 인원은 40명입니다. [출처 1]", sources).text());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 표 안내 문장이 있는 답은 전과 같다. 뒤에 안내 글이 이어지거나 공백, 마침표가 달라도 같다")
+    void tableRefsWithPointerSentence() {
         given(post(1L, "2027학년도 모집요강"));
         List<Map<String, Object>> sources = List.of(tableSource(1L, 7));
 
@@ -326,25 +344,31 @@ class ScreenAnswerMakerTest {
                 "2027학년도 경쟁률은 아래 표에서 확인하세요. 문의는 입학팀(02-000-0002)으로 하시면 됩니다.",
                 "아래  표에서\n확인하세요",
                 "확인한 행:\n- 가나학과: 40명\n결론: 아래 표에서 확인하세요.")) {
-            assertEquals(1, maker.make(answer + "\n\n[출처 1]", sources).tableRefs().size(), answer);
-        }
-        for (String answer : List.of(
-                "가나학과의 모집 인원은 40명입니다.",
-                "모집 인원은 표에서 확인할 수 있습니다.",
-                // 화면에서 뗀 확인 줄에만 있는 문장은 사용자가 보지 못한다
-                "고른 표: 아래 표에서 확인하세요.\n결론: 가나학과의 모집 인원은 40명입니다.")) {
-            assertEquals(List.of(), maker.make(answer + "\n\n[출처 1]", sources).tableRefs(), answer);
+            assertEquals(List.of(new TableRef(1L, 7)), maker.make(answer + "\n\n[출처 1]", sources).tableRefs(), answer);
         }
     }
 
     @Test
-    @DisplayName("보여 줄 표: 표 안내 문장 설정이 비어 있으면 어떤 답에도 붙이지 않는다")
-    void noTableRefsWithBlankPointerSetting() {
-        given(post(1L, "2027학년도 모집요강"));
-        ScreenAnswerMaker blank = new ScreenAnswerMaker(documentRepository, REFUSAL, GUIDANCE.retryHint(),
-                GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), " . ");
+    @DisplayName("보여 줄 표: 글 블록만 인용했거나 인용이 없으면 표 안내 문장이 있어도 없어도 붙이지 않는다")
+    void noTableRefsForTextBlocks() {
+        given(post(1L, "휴학 안내"), post(2L, "2027학년도 모집요강"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L), tableSource(2L, 7));
 
-        assertEquals(List.of(), blank.make(POINTER + " [출처 1]", List.of(tableSource(1L, 7))).tableRefs());
+        assertEquals(List.of(), maker.make("휴학은 8월 29일까지입니다. [출처 1]", sources).tableRefs());
+        assertEquals(List.of(), maker.make("가나학과의 모집 인원은 40명입니다.", sources).tableRefs());
+        assertEquals(List.of(), maker.make(POINTER, sources).tableRefs());
+    }
+
+    @Test
+    @DisplayName("보여 줄 표: 표 블록과 글 블록을 함께 인용하면 표 블록의 표만 붙인다")
+    void tableRefsOnlyFromTableBlocks() {
+        given(post(1L, "휴학 안내"), post(2L, "2027학년도 모집요강"), post(3L, "2027학년도 등록금 안내"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L), tableSource(2L, 7), tableSource(3L, 4));
+
+        ScreenAnswer screen = maker.make("휴학은 8월까지이고 [출처 1] 모집 인원은 40명입니다. [출처 2]", sources);
+
+        assertEquals(List.of(new TableRef(2L, 7)), screen.tableRefs());
+        assertEquals(List.of(1L, 2L), screen.citedDocumentIds());
     }
 
     @Test

@@ -488,7 +488,7 @@ class SseStreamingContextTest {
                 persistenceService,
                 sourceDocumentMetadataEnricher,
                 new ScreenAnswerMaker(documentRepository, "학교 홈페이지 안내에서 찾지 못했습니다.",
-                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone", "아래 표에서 확인하세요."),
+                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone"),
                 answerTableLoader
         );
     }
