@@ -130,7 +130,7 @@ def test_store_failure_leaves_nothing(index, monkeypatch):
 def test_upload_form_passes_flag(monkeypatch, form, expected):
     captured = {}
 
-    async def fake_pipeline(tmp_path, filename, document_id, document_metadata=None):
+    async def fake_pipeline(tmp_path, filename, document_id, document_metadata=None, notes_ledger=None):
         captured.update(document_metadata)
         return 1
 
