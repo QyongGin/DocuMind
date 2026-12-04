@@ -61,6 +61,10 @@ from table_blocks import (
     count_body_rows,
     document_known_keys,
     raw_pieces_with_table,
+    HEADING as TABLE_BLOCK_HEADING,
+    _legend_lines as table_legend_lines,
+    is_note_line as is_table_note_line,
+    marker_symbols as table_marker_symbols,
     render_body as render_table_block_body,
     table_numbers_within,
 )
@@ -69,6 +73,9 @@ from table_numbering import (
     TABLE_NUMBERS_METADATA_KEY,
     ChunkText,
     LoaderPage,
+    _ROW as TABLE_ROW_LINE,
+    _squash as squash_table_text,
+    has_table_rows,
     number_document_tables,
 )
 from format_loaders import (
@@ -696,13 +703,118 @@ def _two_pass_split(full_text: str) -> list[Document]:
 
     result: list[Document] = []
     for doc in header_chunks:
-        if len(doc.page_content) > CHUNK_SIZE:
+        pieces = _split_section_by_tables(doc)
+        if pieces is not None:
+            result.extend(pieces)
+        elif len(doc.page_content) > CHUNK_SIZE:
             sub_docs = _split_large_chunk_preserving_tables(doc)
             result.extend(sub_docs)
         else:
             result.append(doc)
 
+    for doc in result:
+        doc.metadata["block_type"] = _chunk_block_type(doc.page_content)
     return result
+
+
+# 표 청크에 함께 넣는 표 바로 앞 줄의 글자 수 한도(공백을 지운 글자, 제목 줄과 주석 줄 제외)
+TABLE_CHUNK_CAPTION_MAX_CHARS = 50
+
+
+def _chunk_block_type(text: str) -> str:
+    """청크 종류. 표 번호 규칙과 같은 표(두 행·두 열 이상)가 들었으면 table, 아니면 text(#331)."""
+    return "table" if has_table_rows(text) else "text"
+
+
+def _table_line_runs(lines: list[str]) -> list[tuple[int, int]]:
+    """표 줄이 이어진 덩어리 가운데 표로 보는 것(두 행·두 열 이상)의 (시작, 끝) 줄 번호. 끝은 마지막 표 줄 다음."""
+    runs: list[tuple[int, int]] = []
+    index = 0
+    while index < len(lines):
+        if TABLE_ROW_LINE.match(lines[index]):
+            end = index
+            while end < len(lines) and TABLE_ROW_LINE.match(lines[end]):
+                end += 1
+            if has_table_rows("\n".join(lines[index:end])):
+                runs.append((index, end))
+            index = end
+        else:
+            index += 1
+    return runs
+
+
+def _split_section_by_tables(doc: Document) -> list[Document] | None:
+    """제목 구간 하나를 길이와 상관없이 표 청크와 글 청크로 나눈다(#331). 표가 없으면 None(기존 나누기를 쓴다).
+
+    표 청크에 함께 넣는 글은 셋뿐이다: 그 표가 속한 가장 가까운 제목 줄, 표 바로 앞 짧은 줄(공백을 지운 글자 수 합이
+    TABLE_CHUNK_CAPTION_MAX_CHARS 이하인 데까지), 표 바로 뒤 주석(근거 블록 조립의 주석 규칙: 주석 표시 줄과 그 표의 기호 범례 줄).
+    나머지 글은 글 청크다. 제목 줄만 남는 글 청크는 만들지 않는다(제목 줄은 표 청크에 있다).
+    CHUNK_SIZE를 넘는 표는 지금처럼 행 묶음으로 나누고 조각마다 머리 줄을 되풀이하며, 앞 줄은 첫 조각에, 주석은 끝 조각에 붙인다.
+    """
+    lines = doc.page_content.split("\n")
+    runs = _table_line_runs(lines)
+    if not runs:
+        return None
+
+    out: list[Document] = []
+
+    def text_piece(piece_lines: list[str]) -> None:
+        body = [line for line in piece_lines if line.strip()]
+        if not body or all(TABLE_BLOCK_HEADING.match(line) for line in body):
+            return
+        text = "\n".join(piece_lines).strip()
+        piece = Document(page_content=text, metadata=dict(doc.metadata))
+        out.extend(_split_large_chunk_preserving_tables(piece) if len(text) > CHUNK_SIZE else [piece])
+
+    position = 0
+    for start, end in runs:
+        heading = next((lines[index] for index in range(start - 1, -1, -1) if TABLE_BLOCK_HEADING.match(lines[index])), "")
+        # 표 바로 앞 짧은 줄: 제목 줄이나 앞 표에 닿기 전까지, 글자 수 한도 안에서
+        caption_start, caption_chars = start, 0
+        for index in range(start - 1, position - 1, -1):
+            line = lines[index]
+            if not line.strip():
+                continue
+            if TABLE_BLOCK_HEADING.match(line):
+                break
+            caption_chars += len(squash_table_text(line))
+            if caption_chars > TABLE_CHUNK_CAPTION_MAX_CHARS:
+                break
+            caption_start = index
+        # 표 바로 뒤 주석: 다음 표나 제목 줄, 주석이 아닌 글 전까지
+        legends = table_legend_lines(lines, end, table_marker_symbols(lines[start:end]))
+        notes_end = end
+        for index in range(end, len(lines)):
+            line = lines[index]
+            if not line.strip():
+                continue
+            if TABLE_ROW_LINE.match(line) or TABLE_BLOCK_HEADING.match(line):
+                break
+            if not (index in legends or is_table_note_line(line)):
+                break
+            notes_end = index + 1
+
+        text_piece(lines[position:caption_start])
+        prefix = [line for line in lines[caption_start:start] if line.strip()]
+        if heading and heading not in prefix:
+            prefix.insert(0, heading)
+        notes = [line for line in lines[end:notes_end] if line.strip()]
+        table_text = "\n".join(lines[start:end])
+        table_pieces = (
+            _split_table_block(table_text, doc.metadata) if len(table_text) > CHUNK_SIZE
+            else [Document(page_content=table_text, metadata=dict(doc.metadata))]
+        )
+        for number, piece in enumerate(table_pieces):
+            piece_lines = piece.page_content.split("\n")
+            if number == 0:
+                piece_lines = prefix + piece_lines
+            if number == len(table_pieces) - 1:
+                piece_lines = piece_lines + notes
+            out.append(Document(page_content="\n".join(piece_lines).strip(), metadata=dict(doc.metadata)))
+        position = notes_end
+
+    text_piece(lines[position:])
+    return out
 
 
 def _combine_chunk_documents(docs: list[Document]) -> Document:
@@ -734,18 +846,6 @@ def _chunk_block_signature(doc: Document) -> str:
     if doc.metadata.get("block_type") == "table":
         return "table"
     return "text"
-
-
-def _can_merge_text_prefix_into_table(buffer: list[Document], doc: Document, next_length: int, short_threshold: int) -> bool:
-    """표 바로 앞의 짧은 제목·설명 청크는 table chunk와 함께 보존한다."""
-    if not buffer:
-        return False
-    if _chunk_block_signature(buffer[-1]) != "text" or _chunk_block_signature(doc) != "table":
-        return False
-    buffer_text = "\n\n".join(item.page_content for item in buffer if item.page_content)
-    if len(buffer_text) >= short_threshold:
-        return False
-    return next_length <= CHUNK_SIZE + CHUNK_OVERLAP
 
 
 def _normalize_line_for_dedupe(line: str) -> str:
@@ -853,98 +953,29 @@ def _contains_table_block_near_start(text: str, max_lines: int = 12) -> bool:
     return table_rows >= 3
 
 
-def _is_table_context_line(line: str) -> bool:
-    """표 해석에 필요한 범례·주의 문구 후보인지 확인한다."""
-    stripped = line.strip()
-    if not stripped or _is_markdown_table_row(stripped) or _is_markdown_table_separator(stripped):
-        return False
-
-    note_prefixes = (
-        "※",
-        "- ※",
-        "* ※",
-        "주)",
-        "주:",
-        "비고",
-        "참고",
-        "단위",
-        "범례",
-        "legend",
-    )
-    marker_symbols = ("♣", "■", "□", "◈", "○", "●", "★", "☆")
-    keywords = (
-        "표시",
-        "기호",
-        "해당",
-        "제외",
-        "제한",
-        "불가",
-        "가능",
-        "선택",
-        "필수",
-        "모집",
-        "전형",
-    )
-    normalized = stripped.lower()
-    return (
-        stripped.startswith(note_prefixes)
-        or any(symbol in stripped for symbol in marker_symbols)
-        or any(keyword in normalized for keyword in keywords)
-    )
-
-
-def _select_table_context_overlap(
-    previous_text: str,
-    current_text: str,
-    max_lines: int = 8,
-    max_chars: int = 700,
-) -> str:
-    """
-    표 본문과 분리된 직전 범례·주의 문구를 현재 표 청크 앞에 붙인다.
-    예: '♣표시 : 4년제 학사학위(전공심화)과정 개설 학과' + 다음 모집인원 표.
-    """
-    if not _contains_table_block_near_start(current_text):
-        return ""
-
-    selected: list[str] = []
-    for line in reversed([line.strip() for line in previous_text.splitlines() if line.strip()]):
-        if _is_table_context_line(line):
-            selected.insert(0, line)
-            selected_text = "\n".join(selected)
-            if len(selected) >= max_lines or len(selected_text) >= max_chars:
-                break
-            continue
-        if selected:
-            break
-
-    return "\n".join(selected)
-
-
-def _select_table_context_from_start(text: str, max_lines: int = 8, max_chars: int = 700) -> str:
-    """표 뒤에 이어지는 범례·주의 문구를 앞쪽 line부터 선택한다."""
-    selected: list[str] = []
-    for line in [line.strip() for line in text.splitlines() if line.strip()]:
-        if _is_table_context_line(line):
-            selected.append(line)
-            selected_text = "\n".join(selected)
-            if len(selected) >= max_lines or len(selected_text) >= max_chars:
-                break
-            continue
-        if selected:
-            break
-        if _is_markdown_table_line(line):
-            break
-
-    return "\n".join(selected)
-
-
 def _is_table_like_document(doc: Document) -> bool:
-    """현재 Document가 표 본문 성격인지 확인한다."""
-    return doc.metadata.get("block_type") == "table" or _contains_table_block_near_start(doc.page_content, max_lines=20)
+    """표 청크인가. 나누기에서 모든 청크에 block_type을 단다(#331)."""
+    return doc.metadata.get("block_type") == "table"
+
+
+def _select_notes_from_start(table_text: str, text: str) -> str:
+    """글 첫머리에 이어지는 표 주석 줄. 근거 블록 조립의 주석 규칙(주석 표시 줄, 그 표의 기호 범례 줄)만 쓴다(#331)."""
+    lines = text.split("\n")
+    legends = table_legend_lines(lines, 0, table_marker_symbols(table_text.split("\n")))
+    selected: list[str] = []
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if TABLE_ROW_LINE.match(line) or TABLE_BLOCK_HEADING.match(line):
+            break
+        if not (index in legends or is_table_note_line(line)):
+            break
+        selected.append(line.strip())
+    return "\n".join(selected)
 
 
 def _select_following_table_context(docs: list[Document], index: int) -> str:
-    """연속된 표 chunk 뒤에 있는 범례·주의 문구를 현재 표 chunk에 붙일 context로 선택한다."""
+    """연속된 표 청크 뒤 글 청크의 첫머리 주석을 현재 표 청크에 붙일 글로 고른다(쪽을 넘어 표 뒤에 오는 주석)."""
     if not _is_table_like_document(docs[index]):
         return ""
 
@@ -954,7 +985,7 @@ def _select_following_table_context(docs: list[Document], index: int) -> str:
 
     if next_index >= len(docs):
         return ""
-    return _select_table_context_from_start(docs[next_index].page_content)
+    return _select_notes_from_start(docs[index].page_content, docs[next_index].page_content)
 
 
 def _is_markdown_table_line(line: str) -> bool:
@@ -1634,7 +1665,6 @@ def _merge_short_chunks(docs: list[Document]) -> list[Document]:
     merged: list[Document] = []
     buffer: list[Document] = []
     buffer_length = 0
-    short_threshold = CHUNK_MERGE_MIN_SIZE if CHUNK_MERGE_MIN_SIZE > 0 else max(1, CHUNK_SIZE // 3)
 
     for doc in docs:
         if not doc.page_content.strip():
@@ -1643,19 +1673,14 @@ def _merge_short_chunks(docs: list[Document]) -> list[Document]:
         doc_length = len(doc.page_content)
         next_length = buffer_length + (2 if buffer else 0) + doc_length
         header_changed = bool(buffer) and _header_signature(buffer[0]) != _header_signature(doc)
+        # 글과 표는 합치지 않는다(#331)
         block_type_changed = bool(buffer) and _chunk_block_signature(buffer[-1]) != _chunk_block_signature(doc)
-        can_merge_text_prefix_into_table = _can_merge_text_prefix_into_table(
-            buffer,
-            doc,
-            next_length,
-            short_threshold,
-        )
 
         if buffer and (
             header_changed
-            or (block_type_changed and not can_merge_text_prefix_into_table)
+            or block_type_changed
             or buffer_length >= CHUNK_MERGE_MIN_SIZE
-            or (next_length > CHUNK_SIZE and not can_merge_text_prefix_into_table)
+            or next_length > CHUNK_SIZE
         ):
             merged.append(_combine_chunk_documents(buffer))
             buffer = []
@@ -1674,7 +1699,7 @@ def _apply_overlap(docs: list[Document]) -> list[Document]:
     """
     이전 청크의 마지막 완성 line들을 다음 청크 앞에 prepend하는 수동 overlap 후처리.
     표가 청크 경계에서 끊기면 이전 청크의 활성 table header block도 함께 prepend한다.
-    표의 범례·주의 문구가 표 앞이나 뒤에 분리되어 있으면 해당 문구도 표 청크에 붙인다.
+    일반 겹침은 같은 종류(표 청크끼리, 글 청크끼리)에만 붙인다. 표 청크 뒤 글 청크 첫머리의 주석은 표 청크에도 붙인다(#331).
     RecursiveCharacterTextSplitter의 내장 overlap은 서로 다른 헤더 구간 간에
     작동하지 않으므로 전체 청크 리스트에 수동으로 적용한다. 문자 중간을 자르지 않는다.
     """
@@ -1696,17 +1721,15 @@ def _apply_overlap(docs: list[Document]) -> list[Document]:
         else:
             context_parts = []
             overlap_text = ""
-            if CHUNK_OVERLAP > 0 and _should_apply_general_overlap(content_text):
+            same_kind = _chunk_block_signature(docs[i - 1]) == _chunk_block_signature(doc)
+            if CHUNK_OVERLAP > 0 and same_kind and _should_apply_general_overlap(content_text):
                 overlap_text = _select_overlap_text(docs[i - 1].page_content, CHUNK_OVERLAP)
-            table_context_overlap = _select_table_context_overlap(docs[i - 1].page_content, content_text)
-            if table_context_overlap:
-                context_parts.append(table_context_overlap)
 
             table_header_overlap = _select_table_header_overlap(docs[i - 1].page_content, content_text)
             if table_header_overlap and not _starts_with_same_table_header_block(overlap_text, table_header_overlap):
                 context_parts.append(table_header_overlap)
 
-            if overlap_text and not table_context_overlap and not table_header_overlap:
+            if overlap_text and not table_header_overlap:
                 context_parts.append(overlap_text)
 
             if not context_parts and not following_table_context:
