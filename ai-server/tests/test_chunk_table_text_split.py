@@ -357,3 +357,57 @@ def test_text_chunks_still_get_general_overlap():
     assert {doc.metadata.get("block_type") for doc in final} == {"text"}
     tail = final[0].page_content.rstrip()[-20:]
     assert tail in final[1].page_content[: main.CHUNK_OVERLAP + 40]
+
+
+# ---------------------------------------------------------------- 주석 범위의 경계(#335)
+
+
+def test_notes_between_empty_heading_lines_go_into_table_chunk_and_are_assembled(monkeypatch):
+    # 글자 없는 제목 줄(######)은 주석 범위의 경계가 아니다. 표 청크에는 그 줄을 넣지 않는다.
+    # 글자 있는 제목 줄 아래의 주석 표시 줄은 이 표의 주석이 아니다
+    text = "\n".join([
+        "## 3. 전형료 감면", "",
+        *FEE_TABLE, "",
+        "######", "",
+        "※ 면접고사료를 뺀 나머지 전형료를 감면합니다.",
+        "※ 관련 서류는 서류 제출 기한 안에 냅니다.", "",
+        "######", "",
+        "### 4. 대리인 신청", "",
+        "※ 대리인은 가족만 가능합니다.",
+    ])
+
+    chunks = _chunks(text)
+
+    # 제목 분할기가 ###### 에서 구간을 나누므로 주석은 뒤 글 청크에서 붙는다(붙일 때 빈 줄 하나가 들어간다)
+    table = [line for line in next(lines for kind, lines in chunks if kind == "table") if line]
+    assert table == ["## 3. 전형료 감면", *FEE_TABLE,
+                     "※ 면접고사료를 뺀 나머지 전형료를 감면합니다.", "※ 관련 서류는 서류 제출 기한 안에 냅니다."]
+    assert "######" not in table
+
+    source_docs = _index(text)
+    table_id = next(doc.metadata["source_parent_chunk_id"] for doc in source_docs if doc.metadata.get("table_numbers"))
+    notes = _note_block_lines(source_docs, table_id, monkeypatch)
+    assert notes[:2] == ["※ 면접고사료를 뺀 나머지 전형료를 감면합니다.", "※ 관련 서류는 서류 제출 기한 안에 냅니다."]
+    assert "※ 대리인은 가족만 가능합니다." not in notes
+
+
+def test_note_after_one_cell_box_goes_into_table_chunk():
+    # 표 줄 모양이지만 표가 아닌 줄(한 칸 상자)은 주석 범위를 닫지 않는다. 범위는 표와 글자 있는 제목 줄에서만 닫는다
+    text = "\n".join([
+        "## 5. 게시 허가", "",
+        *DORM_TABLE, "",
+        "게시문 내용",
+        "| |",
+        "|---|",
+        "※ 게시문은 지정된 게시판에만 붙입니다.", "",
+        "## 6. 집회 신고", "",
+        "※ 집회는 지도교수가 참석해야 합니다.",
+    ])
+
+    chunks = _chunks(text)
+
+    table = next(lines for kind, lines in chunks if kind == "table")
+    assert table[-1] == "※ 게시문은 지정된 게시판에만 붙입니다."
+    assert "| |" not in table and "※ 집회는 지도교수가 참석해야 합니다." not in table
+    # 글 청크에도 그대로 남는다
+    assert ("text", ["게시문 내용", "| |", "|---|", "※ 게시문은 지정된 게시판에만 붙입니다."]) in chunks
