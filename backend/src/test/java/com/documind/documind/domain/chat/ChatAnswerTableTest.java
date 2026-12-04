@@ -47,6 +47,8 @@ class ChatAnswerTableTest {
     private static final String SESSION_KEY = "table-session-key";
     private static final String RAW = "아래 표에서 확인하세요.\n\n[출처 1]";
     private static final String SOURCES = "[{\"document_id\":\"51\",\"table_numbers\":[1]}]";
+    // 표 번호가 없는 글 블록
+    private static final String TEXT_SOURCES = "[{\"document_id\":\"51\",\"table_numbers\":[]}]";
 
     private final ChatSessionRepository chatSessionRepository = mock(ChatSessionRepository.class);
     private final ChatMessageRepository chatMessageRepository = mock(ChatMessageRepository.class);
@@ -65,7 +67,7 @@ class ChatAnswerTableTest {
             mock(ChatStreamPersistenceService.class),
             enricher,
             new ScreenAnswerMaker(documentRepository, "학교 홈페이지 안내에서 찾지 못했습니다.", "다시 질문하기", "전화번호 안내",
-                    "https://www.ganada.ac.kr/phone", "아래 표에서 확인하세요."),
+                    "https://www.ganada.ac.kr/phone"),
             new AnswerTableLoader(fastApiClient, documentRepository, 2),
             promptConfigService,
             fastApiClient,
@@ -116,17 +118,49 @@ class ChatAnswerTableTest {
     }
 
     @Test
-    @DisplayName("대화 기록을 다시 열면 저장한 원문과 출처 목록으로 같은 표가 보이고, 같은 표는 한 번만 조회한다")
+    @DisplayName("표 안내 문장 없이 표 블록을 최대 개수보다 많이 인용하면 인용한 순서대로 최대 개수까지만 붙인다")
+    void chat_attachesTablesUpToMaxWithoutPointer() {
+        for (int number : new int[]{2, 3}) {
+            when(fastApiClient.getDocumentTable(51L, number)).thenReturn(new FastApiDocumentTableResponse(51L, number,
+                    new FastApiDocumentTableResponse.Table(number + ". 학과별 정원", 2027, "odl", List.of("학과 | 정원"),
+                            List.of("학과 | 정원", "가나학과 | 40"), List.of()), null));
+        }
+        FastApiQueryResponse aiResponse = new FastApiQueryResponse();
+        ReflectionTestUtils.setField(aiResponse, "answer", "공학 계열 등록금은 380만원이고 가나학과 정원은 40명입니다.\n\n[출처 3, 1, 2]");
+        ReflectionTestUtils.setField(aiResponse, "sources", List.of(
+                Map.of("document_id", "51", "table_numbers", List.of(1)),
+                Map.of("document_id", "51", "table_numbers", List.of(2)),
+                Map.of("document_id", "51", "table_numbers", List.of(3))));
+        PromptConfigResponse prompt = mock(PromptConfigResponse.class);
+        when(promptConfigService.getCurrent()).thenReturn(prompt);
+        when(fastApiClient.query(any(), anyInt(), any())).thenReturn(aiResponse);
+        ChatRequest request = new ChatRequest();
+        ReflectionTestUtils.setField(request, "question", "가나대학 등록금과 정원 알려 주세요");
+        ReflectionTestUtils.setField(request, "sessionKey", SESSION_KEY);
+        ReflectionTestUtils.setField(request, "topK", 8);
+
+        ChatResponse response = chatService.chat(request, null);
+
+        assertEquals("공학 계열 등록금은 380만원이고 가나학과 정원은 40명입니다.", response.getAnswer());
+        assertEquals(List.of("2027학년도 학과별 정원", "2027학년도 계열별 등록금"),
+                response.getTables().stream().map(AnswerTable::title).toList());
+    }
+
+    @Test
+    @DisplayName("대화 기록을 다시 열면 저장한 원문과 출처 목록으로 같은 표가 보이고(표 안내 문장이 없어도 표 블록을 인용했으면), 같은 표는 한 번만 조회한다")
     void history_showsSameTable() {
-        ChatMessage plain = message("휴학은 8월 29일까지입니다.\n\n[출처 1]", SOURCES);
+        ChatMessage plain = message("휴학은 8월 29일까지입니다.\n\n[출처 1]", TEXT_SOURCES);
+        ChatMessage valueAnswer = message("공학 계열 등록금은 380만원입니다.\n\n[출처 1]", SOURCES);
         when(chatMessageRepository.findByChatSessionIdOrderByCreatedAtAsc(1L))
-                .thenReturn(List.of(message(RAW, SOURCES), plain, message(RAW, SOURCES)));
+                .thenReturn(List.of(message(RAW, SOURCES), plain, message(RAW, SOURCES), valueAnswer));
 
         List<ChatMessageResponse> messages = chatService.getSessionDetail(1L, null, SESSION_KEY).getMessages();
 
         assertEquals(List.of("계열 | 등록금", "공학 | 380만원"), messages.get(0).getTables().get(0).lines());
         assertEquals(List.of(), messages.get(1).getTables());
         assertEquals(1, messages.get(2).getTables().size());
+        assertEquals("공학 계열 등록금은 380만원입니다.", messages.get(3).getAnswer());
+        assertEquals(List.of("2027학년도 계열별 등록금"), messages.get(3).getTables().stream().map(AnswerTable::title).toList());
         verify(fastApiClient, times(1)).getDocumentTable(51L, 1);
     }
 
@@ -197,10 +231,10 @@ class ChatAnswerTableTest {
     }
 
     @Test
-    @DisplayName("다른 해 판 조회: 표 안내 문장이 없는 답에서는 표를 주지 않고, 지금 줄 수 없으면 조회 실패를 알린다")
-    void answerTable_withoutPointerOrTable() {
+    @DisplayName("다른 해 판 조회: 글 블록만 인용한 답에서는 표를 주지 않고, 지금 줄 수 없으면 조회 실패를 알린다")
+    void answerTable_withoutTableBlockOrTable() {
         when(chatMessageRepository.findByIdAndUserId(9L, 3L))
-                .thenReturn(Optional.of(message("휴학은 8월까지입니다.\n\n[출처 1]", SOURCES)), Optional.of(message(RAW, SOURCES)));
+                .thenReturn(Optional.of(message("휴학은 8월까지입니다.\n\n[출처 1]", TEXT_SOURCES)), Optional.of(message(RAW, SOURCES)));
         when(fastApiClient.getDocumentTable(51L, 1)).thenReturn(new FastApiDocumentTableResponse(51L, 1, null, "load_failed"));
 
         assertError(ErrorCode.ANSWER_TABLE_NOT_FOUND, () -> chatService.getAnswerTable(9L, 3L, null, new TableRef(51L, 1)));
