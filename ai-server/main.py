@@ -7339,6 +7339,17 @@ def _order_retrieval_results(
 
 
 _QUESTION_YEAR = re.compile(r"(20\d{2})\s*(?:학년도|년)")
+# 두 자리 학년도(「22학년도」, 「22년도」 → 2022, #341). 앞이 숫자면 네 자리의 끝이라 읽지 않는다. 「22학번」(입학 연도)과
+# 「22년」만 있는 것은 읽지 않는다
+_QUESTION_SHORT_YEAR = re.compile(r"(?<!\d)(\d{2})\s*(?:학년도|년도)")
+
+
+def _question_years(question: str) -> set[int]:
+    """질문에 글자로 적힌 해. 네 자리 해가 있으면 그것만, 없을 때만 두 자리 학년도를 20NN으로 읽는다."""
+    years = {int(year) for year in _QUESTION_YEAR.findall(question or "")}
+    if years:
+        return years
+    return {2000 + int(year) for year in _QUESTION_SHORT_YEAR.findall(question or "")}
 
 
 def _edition_of(meta: dict | None) -> tuple[str, int] | None:
@@ -7360,7 +7371,7 @@ def _dedup_editions(
 ) -> tuple[list[str], list[dict], list[str], dict]:
     """같은 묶음(group_key)의 여러 학년도 판이 후보에 둘 이상이면 한 판의 청크만 남긴다(#339).
 
-    남길 판: 질문에 「20NN학년도」나 「20NN년」이 있고 그 해의 판이 후보에 있으면 그 해(여럿이면 가장 큰 해), 없으면 후보 안
+    남길 판: 질문에 「20NN학년도」나 「20NN년」(없으면 「NN학년도」나 「NN년도」)이 있고 그 해의 판이 후보에 있으면 그 해(여럿이면 가장 큰 해), 없으면 후보 안
     가장 큰 학년도. 묶음 값이나 학년도가 없는 청크, 후보 안 학년도가 하나뿐인 묶음은 그대로 둔다. 남은 후보의 순서는 바꾸지
     않으므로 뺀 자리는 뒤 순위 후보가 채운다. 넷째 값은 기록용이다: 뺀 청크 수와 묶음마다 후보 학년도, 남긴 학년도.
     """
@@ -7369,7 +7380,7 @@ def _dedup_editions(
         edition = _edition_of(meta)
         if edition:
             years_by_group.setdefault(edition[0], set()).add(edition[1])
-    asked = {int(year) for year in _QUESTION_YEAR.findall(question or "")}
+    asked = _question_years(question)
     kept: dict[str, int] = {}
     for group, years in years_by_group.items():
         if len(years) < 2:

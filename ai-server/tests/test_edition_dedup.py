@@ -192,3 +192,75 @@ def test_default_is_off_in_code_compose_and_env_example():
     assert '_env_bool("AI_EDITION_DEDUP_ENABLED", False)' in code
     assert "AI_EDITION_DEDUP_ENABLED: ${AI_EDITION_DEDUP_ENABLED:-false}\n" in compose
     assert "\nAI_EDITION_DEDUP_ENABLED=false\n" in example
+
+
+# ── 두 자리 학년도(#341) ────────────────────────────────────────────
+
+@pytest.mark.parametrize("question", ["24학년도 가나대학 입시 결과 경쟁률?", "24년도 입시 결과 알려 주세요", "입시 결과 24 학년도"])
+def test_two_digit_year_keeps_that_edition(on, question):
+    ordered = _order(question)
+    assert ordered.edition["groups"][0]["kept_year"] == 2024
+    assert "24_0" in ordered.fused[2] and "25_0" not in ordered.fused[2]
+
+
+def test_student_id_year_is_not_read(on):
+    # 「23학번」은 입학 연도라 해로 읽지 않는다 → 가장 큰 학년도
+    assert main._question_years("23학번 입시 결과") == set()
+    assert _order("23학번인데 입시 결과 알려 주세요").edition["groups"][0]["kept_year"] == 2025
+
+
+def test_two_digit_year_alone_with_nyeon_is_not_read(on):
+    assert main._question_years("23년 입시 결과") == set()
+
+
+def test_four_digit_year_wins_over_two_digit(on):
+    assert main._question_years("2023학년도와 24학년도 입시 결과") == {2023}
+    assert _order("2023학년도와 24학년도 입시 결과").edition["groups"][0]["kept_year"] == 2023
+
+
+def test_two_digit_year_not_in_group_falls_back_to_the_latest(on):
+    assert _order("21학년도 입시 결과").edition["groups"][0]["kept_year"] == 2025
+
+
+def test_digits_of_a_longer_number_are_not_read_as_two_digit():
+    # 앞이 숫자인 두 자리(「124학년도」의 24)는 두 자리 학년도로 읽지 않는다. 네 자리 읽기는 #340 그대로
+    assert main._question_years("124학년도") == set()
+    assert main._question_years("2024학년도") == {2024}
+
+
+def _years_340(question: str) -> set[int]:
+    # #340(21296d8)의 질문 해 읽기 그대로
+    import re
+    return {int(year) for year in re.findall(r"(20\d{2})\s*(?:학년도|년)", question or "")}
+
+
+QUESTIONS_WITHOUT_SHORT_YEAR = [
+    "가나대학 입시 결과 알려 주세요", "가나대학 2024학년도 입시 결과", "2024년 입시 결과", "2023년도 입시 결과",
+    "2023학년도와 2025학년도 입시 결과", "23학번 장학금", "23년 입시 결과", "입시 결과 2024", "3학년도 등록금",
+    "수시 1차 경쟁률 5.1대 1이면?", "2021학년도 결과", "", "지난해 결과 24", "24명 모집 학년", "2025 년 결과",
+]
+
+
+@pytest.mark.parametrize("question", QUESTIONS_WITHOUT_SHORT_YEAR)
+def test_without_two_digit_year_pattern_result_is_the_same_as_340(on, monkeypatch, question):
+    # 두 자리 학년도 무늬가 없는 질문은 #340과 해 읽기와 줄인 결과가 글자까지 같다
+    assert main._QUESTION_SHORT_YEAR.search(question) is None
+    assert main._question_years(question) == _years_340(question)
+    now = _order(question)
+    monkeypatch.setattr(main, "_question_years", _years_340)
+    before = _order(question)
+    assert (now.fused, now.final, now.edition) == (before.fused, before.final, before.edition)
+
+
+def test_random_questions_without_two_digit_pattern_read_the_same_years():
+    import random
+
+    rng = random.Random(341)
+    pieces = ["가나", "대학", "학년도", "년", "년도", "학번", " ", "20", "2024", "24", "1", "결과", "?", "제"]
+    checked = 0
+    for _ in range(5000):
+        question = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8)))
+        if main._QUESTION_SHORT_YEAR.search(question) is None:
+            assert main._question_years(question) == _years_340(question), question
+            checked += 1
+    assert checked > 1000
