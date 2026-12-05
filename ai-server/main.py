@@ -255,6 +255,9 @@ TABLE_FACT_RETRIEVAL_ENABLED = _env_bool("AI_TABLE_FACT_RETRIEVAL_ENABLED", True
 # 표 소개 글 검색: 표마다 만든 소개 글을 BM25와 벡터로 찾고, 그 앞 순위를 지금 검색의 표 순위와 순위 융합해 표 후보 순위를 낸다.
 # 프롬프트와 근거는 바꾸지 않고 기록과 응답의 table_candidates에만 쓴다. 기본은 꺼짐이고, 꺼져 있으면 업로드도 소개 글을 만들지 않는다
 TABLE_CARD_SEARCH_ENABLED = _env_bool("AI_TABLE_CARD_SEARCH_ENABLED", False)
+# 여러 해 판 한 판으로 줄이기(#339): 순위 융합 뒤 재순위 앞에서, 같은 묶음(group_key)이면서 학년도(academic_year)가 다른 판이
+# 후보에 둘 이상이면 한 판의 청크만 남긴다. 질문에 그 해가 글자로 있으면 그 판, 없으면 후보 안 가장 큰 학년도. 기본은 꺼짐
+EDITION_DEDUP_ENABLED = _env_bool("AI_EDITION_DEDUP_ENABLED", False)
 # 소개 글에 행 이름 목록을 넣는다. 바꾸면 POST /table-cards/rebuild로 소개 글을 다시 만들어야 한다
 TABLE_CARD_ROW_NAMES_ENABLED = _env_bool("AI_TABLE_CARD_ROW_NAMES_ENABLED", False)
 # 지금 검색의 표 순위와 합칠 소개 글 검색의 앞 순위 수
@@ -1787,11 +1790,13 @@ def _apply_overlap(docs: list[Document], notes_ledger: NotesLedger | None = None
 # (PDF 로더는 source에 업로드 임시 파일 경로를 넣는다.)
 # 업로드 때 백엔드가 넘기는 문서 단위 메타데이터(문서 대장 정보·카테고리, #126). 청크마다 같은 값을 넣는다
 DOCUMENT_METADATA_KEYS = ("ledger_id", "source_url", "posted_at", "academic_year", "category_id", "category")
+# 같은 종류 문서의 해만 다른 판을 묶는 값(backend documents.group_key, #339). 값이 있을 때만 메타데이터에 싣는다
+GROUP_KEY_METADATA_KEY = "group_key"
 # 검색 제외 문서 표시(#299). 이 문서는 표를 조회하는 source_blocks에만 있고 검색기가 읽는 컬렉션에는 없다
 SEARCH_EXCLUDED_METADATA_KEY = "search_excluded"
 INDEXER_OWNED_METADATA_KEYS = frozenset({
     "document_id", "source", "chunk_index", SEARCH_EXCLUDED_METADATA_KEY, NOTES_REVIEWED_METADATA_KEY,
-    TABLE_NOTES_METADATA_KEY, *DOCUMENT_METADATA_KEYS,
+    TABLE_NOTES_METADATA_KEY, GROUP_KEY_METADATA_KEY, *DOCUMENT_METADATA_KEYS,
 })
 
 
@@ -1803,6 +1808,7 @@ def _document_metadata_from_form(
     category_id: int | None = None,
     category: str | None = None,
     search_excluded: bool = False,
+    group_key: str | None = None,
 ) -> dict:
     """업로드 요청의 문서 단위 메타데이터에서 값이 있는 칸만 남긴다(Chroma 메타데이터는 None을 받지 않는다)."""
     values = {
@@ -1813,6 +1819,7 @@ def _document_metadata_from_form(
         "category_id": category_id,
         "category": category,
         SEARCH_EXCLUDED_METADATA_KEY: True if search_excluded else None,
+        GROUP_KEY_METADATA_KEY: group_key,
     }
     return {
         key: value.strip() if isinstance(value, str) else value
@@ -3096,17 +3103,19 @@ async def upload_document(
     category: str | None = Form(None),
     search_excluded: bool = Form(False),
     notes_ledger: str | None = Form(None),
+    group_key: str | None = Form(None),
 ):
     """
     문서 하나를 색인한다. search_excluded가 참이면 표 조회와 표 목록 조회만 되고 어느 검색에도 나오지 않는 문서로 넣는다(#299).
     notes_ledger(주석 대장, JSON 글, #337)를 주면 표의 주석을 기호 규칙 대신 대장으로 정하고, 응답에 원문에서 못 찾아 넣지
     못한 대장 줄 수(notes_ledger_missing)를 더한다. 주지 않으면 응답과 색인이 지금과 같다.
+    group_key(같은 종류 문서의 해만 다른 판을 묶는 값, #339)를 주면 모든 색인 항목의 메타데이터에 싣는다.
     """
     _set_document_progress(document_id, 0, "upload", "파일 업로드를 준비하고 있습니다.")
     filename = file.filename or "upload"
     # 문서 대장 정보·카테고리(#126): 백엔드가 검사한 값을 받아 청크마다 메타데이터로 넣는다
     document_metadata = _document_metadata_from_form(
-        ledger_id, source_url, posted_at, academic_year, category_id, category, search_excluded
+        ledger_id, source_url, posted_at, academic_year, category_id, category, search_excluded, group_key
     )
     try:
         ledger = parse_notes_ledger(notes_ledger)
@@ -7244,6 +7253,7 @@ def _trace_query_retrieval(
             **({"table_cards": table_cards} if table_cards else {}),
         },
         "rerank": {key: value for key, value in ordered.rerank.items() if key != "scores"},
+        **({"edition_dedup": ordered.edition} if ordered.edition is not None else {}),
         "final_context": context,
         "final_prompt_preview": _preview_text(prompt, 3000),
         **({"table_block": table_block.info} if table_block else {}),
@@ -7296,6 +7306,8 @@ class OrderedCandidates:
     fused: tuple[list[str], list[dict], list[str]]
     final: tuple[list[str], list[dict], list[str]]
     rerank: dict
+    # 여러 해 판 줄이기(#339) 기록. 설정이 꺼져 있으면 None
+    edition: dict | None = None
 
 
 def _order_retrieval_results(
@@ -7319,8 +7331,65 @@ def _order_retrieval_results(
     docs, metadatas, ids = _fuse_reciprocal_rank([table_fact, bm25, vector])
     docs, metadatas, ids = _expand_table_fact_results(docs, metadatas, ids)
     metadatas = _attach_runtime_table_facts(question, docs, metadatas, analysis)
+    edition = None
+    if EDITION_DEDUP_ENABLED:
+        docs, metadatas, ids, edition = _dedup_editions(question, docs, metadatas, ids)
     final, rerank = _rerank_candidates(question, docs, metadatas, ids)
-    return OrderedCandidates(fused=(docs, metadatas, ids), final=final, rerank=rerank)
+    return OrderedCandidates(fused=(docs, metadatas, ids), final=final, rerank=rerank, edition=edition)
+
+
+_QUESTION_YEAR = re.compile(r"(20\d{2})\s*(?:학년도|년)")
+
+
+def _edition_of(meta: dict | None) -> tuple[str, int] | None:
+    """청크 메타데이터의 (묶음 값, 학년도). 둘 중 하나라도 없거나 학년도가 정수가 아니면 None(줄이기 대상이 아니다)."""
+    meta = meta or {}
+    group = str(meta.get(GROUP_KEY_METADATA_KEY) or "").strip()
+    try:
+        year = int(str(meta.get("academic_year") or "").strip())
+    except ValueError:
+        return None
+    return (group, year) if group else None
+
+
+def _dedup_editions(
+    question: str,
+    docs: list[str],
+    metadatas: list[dict],
+    ids: list[str],
+) -> tuple[list[str], list[dict], list[str], dict]:
+    """같은 묶음(group_key)의 여러 학년도 판이 후보에 둘 이상이면 한 판의 청크만 남긴다(#339).
+
+    남길 판: 질문에 「20NN학년도」나 「20NN년」이 있고 그 해의 판이 후보에 있으면 그 해(여럿이면 가장 큰 해), 없으면 후보 안
+    가장 큰 학년도. 묶음 값이나 학년도가 없는 청크, 후보 안 학년도가 하나뿐인 묶음은 그대로 둔다. 남은 후보의 순서는 바꾸지
+    않으므로 뺀 자리는 뒤 순위 후보가 채운다. 넷째 값은 기록용이다: 뺀 청크 수와 묶음마다 후보 학년도, 남긴 학년도.
+    """
+    years_by_group: dict[str, set[int]] = {}
+    for meta in metadatas:
+        edition = _edition_of(meta)
+        if edition:
+            years_by_group.setdefault(edition[0], set()).add(edition[1])
+    asked = {int(year) for year in _QUESTION_YEAR.findall(question or "")}
+    kept: dict[str, int] = {}
+    for group, years in years_by_group.items():
+        if len(years) < 2:
+            continue
+        hit = asked & years
+        kept[group] = max(hit) if hit else max(years)
+    keep = [
+        index for index, meta in enumerate(metadatas)
+        if not ((edition := _edition_of(meta)) and edition[0] in kept and edition[1] != kept[edition[0]])
+    ]
+    info = {
+        "removed": len(ids) - len(keep),
+        "groups": [
+            {"group_key": group, "years": sorted(years_by_group[group]), "kept_year": year}
+            for group, year in sorted(kept.items())
+        ],
+    }
+    if len(keep) == len(ids):
+        return docs, metadatas, ids, info
+    return [docs[i] for i in keep], [metadatas[i] for i in keep], [ids[i] for i in keep], info
 
 
 def _invalidate_rerank_card_cache() -> None:
@@ -7697,6 +7766,8 @@ def _prepare_query(
                            {"rerank_score": [rerank_info["scores"].get(str(chunk_id)) for chunk_id in ids]})
     if eval_stages is not None:
         eval_stages["rerank"] = {key: value for key, value in rerank_info.items() if key != "scores"}
+        if ordered.edition is not None:
+            eval_stages["edition_dedup"] = ordered.edition
     pinned: list[dict] = []
     if pins:
         (docs, metadatas, ids), pinned = _place_pinned_chunks(question, analysis, (docs, metadatas, ids), pins, exclusion)
@@ -7723,6 +7794,7 @@ def _prepare_query(
     trace_values = {
         "candidates": _answer_candidates(metadatas, ids, ordered.fused[2], retrieval_by_id, rerank_info["scores"]),
         "rerank": {key: value for key, value in rerank_info.items() if key not in ("scores", "elapsed")},
+        **({"edition_dedup": ordered.edition} if ordered.edition is not None else {}),
         "lexical_elapsed": lexical_elapsed,
         "rerank_elapsed": rerank_info["elapsed"],
     }
@@ -8045,7 +8117,7 @@ def _eval_response(response: dict, eval_stages: dict | None, answer_path: str, g
     if eval_stages is None:
         return response
     trace = {key: value for key, value in eval_stages.items()
-             if key not in ("context", "prompt", "rerank", "exclusion", "retrieval", "pinned")}
+             if key not in ("context", "prompt", "rerank", "exclusion", "retrieval", "pinned", "edition_dedup")}
     return {
         **response,
         "eval_trace": {
@@ -8059,6 +8131,7 @@ def _eval_response(response: dict, eval_stages: dict | None, answer_path: str, g
             # 후보별 단계 순위와 지정 청크의 자리(#275)
             "retrieval": eval_stages.get("retrieval", []),
             "pinned": eval_stages.get("pinned"),
+            **({"edition_dedup": eval_stages["edition_dedup"]} if "edition_dedup" in eval_stages else {}),
             "runtime": _eval_runtime_settings(),
         },
     }
@@ -8107,6 +8180,7 @@ def _model_settings() -> dict:
             "table_card_row_names": TABLE_CARD_ROW_NAMES_ENABLED,
             "table_card_top_k": TABLE_CARD_TOP_K,
         } if TABLE_CARD_SEARCH_ENABLED else {}),
+        **({"edition_dedup": True} if EDITION_DEDUP_ENABLED else {}),
     }
 
 
@@ -8145,6 +8219,7 @@ def _answer_trace(prompt: str | None, metrics: dict, **generation_seconds: float
         "seconds": {name: _round_float(value, 3) for name, value in seconds.items()},
         "candidates": metrics.get("candidates", []),
         "rerank": metrics.get("rerank"),
+        **({"edition_dedup": metrics["edition_dedup"]} if "edition_dedup" in metrics else {}),
         "model": _model_settings(),
         # 표 블록이 켜졌을 때만: A.X 토크나이저로 센 프롬프트 토큰 수(#274)
         **({"prompt_tokens": metrics["prompt_tokens"]} if "prompt_tokens" in metrics else {}),
