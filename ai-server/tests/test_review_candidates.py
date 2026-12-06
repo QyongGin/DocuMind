@@ -168,13 +168,19 @@ def test_route_reads_blocks_from_index_including_excluded_target(index):
     _upload(index, 2, docs["2"]["title"], [BODY, PAY, SCHOLAR, SPLIT], excluded=True)
     _upload(index, 5, docs["5"]["title"], ["## 동아리 현황\n동아리 회원은 매년 삼월에 새로 모집합니다", CLUB],
             excluded=False)
-    catalog = [_catalog_entry(docs[key]) for key in ("1", "2", "5")]
+    # 파일 형식만 다른 2024판: 형식은 색인의 파일명에서 읽는다
+    pdf = _doc("6", "2024학년도 가나대학 등록금 납부 안내.pdf", parent_title="2024학년도 등록금 납부 안내",
+               posted_at="2024-02-02", year=2024)
+    _upload(index, 6, pdf["title"], [BODY, PAY, SCHOLAR, SPLIT], excluded=False)
+    catalog = [_catalog_entry(doc) for doc in (docs["1"], docs["2"], docs["5"], pdf)]
     response = TestClient(main.app).post("/review/group-candidates", json={"document_id": "2", "catalog": catalog})
     assert response.status_code == 200
     body = response.json()
     assert body["document_id"] == "2" and body["method"] == "RULE"
     member = next(m for m in body["members"] if m["document_id"] == "1")
     assert member["signals"] == {"title": True, "header": True, "body": True, "board_format": True}
+    other_format = next(m for m in body["members"] if m["document_id"] == "6")
+    assert other_format["signals"] == {"title": True, "header": True, "body": True, "board_format": False}
     assert body["year"] == {"year": 2026, "source": "제목 학년도"}
     assert [item["document_id"] for item in body["weak"]] == ["5"]
 
