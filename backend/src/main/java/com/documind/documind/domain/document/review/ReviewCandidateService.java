@@ -173,7 +173,7 @@ public class ReviewCandidateService {
      * @param document 문서
      * @return 문서 목록 항목
      */
-    static CatalogEntry entry(Document document) {
+    public static CatalogEntry entry(Document document) {
         String title = blankToNull(document.getOriginTitle());
         return new CatalogEntry(document.getId(), title == null ? document.getOriginalName() : title,
                 blankToNull(document.getOriginParentTitle()), blankToNull(document.getOriginBoard()),
