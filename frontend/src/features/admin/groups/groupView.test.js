@@ -8,6 +8,7 @@ import {
   groupWarnings,
   mismatchDocumentIds,
   revertBlockReason,
+  appliedText,
   changeList,
   tabReasonText,
   warningText,
@@ -169,4 +170,15 @@ test('색인 어긋남 문서', () => {
     [621],
   )
   assert.deepEqual(mismatchDocumentIds(null), [])
+})
+
+test('반영 뒤 한 줄: 기록의 preview(미리 보기 전체)에서 표 수를 센다', () => {
+  // backend GET /api/admin/changes/{id}의 preview 칸 모양
+  const change = { id: 8, status: 'APPLIED', preview: {
+    tablesBefore: 4, tablesAfter: 4, unchanged: 2, groups: [], warnings: [],
+    gained: [{ documentId: 17, tableNumber: 1, title: '학사일정', years: [2026, 2025] }],
+    lost: [{ documentId: 15, tableNumber: 1, title: '학사일정', years: [2026, 2025], reason: 'MULTI_MATCH_IN_YEAR' }],
+  } }
+  assert.equal(appliedText(change), '반영했어요. 해 탭 생김 1, 사라짐 1')
+  assert.equal(appliedText({ preview: null }), '반영했어요. 해 탭 생김 0, 사라짐 0')
 })

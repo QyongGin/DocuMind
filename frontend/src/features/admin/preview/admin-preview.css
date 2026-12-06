@@ -261,3 +261,8 @@
   font-size: 14px;
   font-weight: 600;
 }
+
+.preview-tables .preview-reason {
+  color: var(--danger);
+  font-weight: 560;
+}

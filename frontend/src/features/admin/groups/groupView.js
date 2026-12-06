@@ -36,6 +36,12 @@ export function summarizePreview(preview, documentNames) {
   }
 }
 
+// 반영이 끝난 뒤 한 줄. 반영 기록의 preview는 미리 보기 응답 전체(gained, lost는 표 목록)다
+export function appliedText(change) {
+  const { gainedCount, lostCount } = summarizePreview(change?.preview)
+  return `반영했어요. 해 탭 생김 ${gainedCount}, 사라짐 ${lostCount}`
+}
+
 // 같은 해 문서가 여럿인데 대표 문서가 없는 해. 대표를 고른 해는 해 탭이 뜨므로 할 일에서 뺀다
 export function unresolvedYears(group) {
   return (group?.multiDocYears ?? []).filter((year) => year.primaryDocumentId == null)

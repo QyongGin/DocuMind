@@ -3,6 +3,7 @@
 // 넓은 화면은 오른쪽 패널, 좁은 화면은 아래에서 올라오는 시트. inline이면 덮지 않고 제자리에 그린다(안내 화면용).
 import { useEffect, useRef } from 'react'
 import { summarizePreview } from '../groups/groupView.js'
+import { tabReasonText } from '../tabReasons.js'
 import './admin-preview.css'
 
 // 시트 틀: 뒤 덮개, role=dialog, Escape와 덮개 누르기로 닫힘, 열 때 초점을 시트로, 닫으면 원래 자리로
@@ -62,6 +63,8 @@ function TableItems({ items, documentNames }) {
           <strong>{item.title || `표 ${item.tableNumber}`}</strong>
           <span>{documentNames?.[item.documentId] ?? `문서 ${item.documentId}`}</span>
           {item.years?.length > 0 && <span>{item.years.join(', ')}학년도</span>}
+          {/* 사라지는 표에는 서버가 까닭(판 찾기 이름)을 붙인다 */}
+          {item.reason && <span className="preview-reason">{tabReasonText(item.reason)}</span>}
         </li>
       ))}
     </ul>
