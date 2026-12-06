@@ -2742,7 +2742,8 @@ def _store_document_chunks(
             retrieval_embedding_elapsed,
             retrieval_chroma_elapsed,
         )
-        if TABLE_CARD_SEARCH_ENABLED:
+        if TABLE_CARD_SEARCH_ENABLED or RERANK_TITLE_CARD_INPUT_ENABLED:
+            # 소개 글을 검색이나 재순위 입력으로 쓰면 만든다. 다시 색인은 지우기 때 소개 글을 지우므로 여기서 다시 생긴다.
             # 방금 저장한 source_blocks의 표 조각으로 만든다(다시 만들기와 같은 길). 실패하면 업로드 전체를 되돌린다
             table_card_start = time.perf_counter()
             stored_table_cards, _ = _store_table_cards(document_id)
