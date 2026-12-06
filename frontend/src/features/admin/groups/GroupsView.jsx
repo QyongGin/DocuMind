@@ -11,6 +11,7 @@ import {
   tabReasonText,
   yearRows,
 } from './groupView.js'
+import './admin-groups.css'
 import { reviewStatusLabel } from '../documents/documentStatus.js'
 
 function timeLabel(value) {

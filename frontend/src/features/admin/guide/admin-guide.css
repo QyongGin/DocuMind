@@ -164,6 +164,13 @@
 }
 
 /* 안내 틀 안에서는 번호를 테두리 왼쪽 밖에 붙여 화면 글자를 가리지 않는다(틀 왼쪽 여백이 자리를 낸다) */
+/* 안내 틀 안에서는 테두리를 요소 밖으로 5px 띄워 여백 없는 글자에 선이 닿지 않게 한다 */
+.guide-frame .guide-box {
+  box-sizing: content-box;
+  margin: -5px 0 0 -5px;
+  padding: 3px;
+}
+
 .guide-frame .guide-box__number {
   top: -2px;
   left: auto;
@@ -313,4 +320,16 @@
     right: 16px;
     bottom: 16px;
   }
+}
+
+/* 안내 틀 안의 묶음 관리: 목록과 상세를 위아래로 */
+.grp-guide {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* 목록이 바로 위에 있으니 「목록」 버튼은 감춘다 */
+.grp-guide .grp-button.grp-back {
+  display: none;
 }

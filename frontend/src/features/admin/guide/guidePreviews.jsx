@@ -42,10 +42,10 @@ export const GUIDE_PREVIEWS = {
   ),
   // 목록과 상세를 위아래로 그린다(화면 폭과 상관없이 여섯 번호가 다 보이게)
   groups: () => (
-    <>
+    <div className="admin-groups grp-guide">
       <GroupListView groups={SAMPLE_GROUPS} activeGroupKey={SAMPLE_GROUP_DETAIL.groupKey} />
       <GroupDetailView detail={SAMPLE_GROUP_DETAIL} changes={SAMPLE_GROUP_CHANGES} />
-    </>
+    </div>
   ),
   preview: () => (
     <PreviewSheet
