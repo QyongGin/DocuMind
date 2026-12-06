@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { logout } from '../../services/authApi.js'
 import { createCategory, listCategories } from '../../services/categoryApi.js'
 import {
@@ -10,43 +10,29 @@ import {
   uploadDocument,
 } from '../../services/documentApi.js'
 import { getFeedbackStats } from '../../services/feedbackStatsApi.js'
+import { syncIndex } from '../../services/adminChecksApi.js'
+import { createReviewCandidates, getDocumentReview } from '../../services/adminReviewApi.js'
 import { getPromptConfig, updatePromptConfig } from '../../services/promptApi.js'
 import inqLogoUrl from '../../images/inq-logo.png'
 import inqSymbolUrl from '../../images/inq-symbol.png'
 import { UnansweredQuestions } from './UnansweredQuestions.jsx'
+import { buildSectionQuery, findSection, menuSections, readSectionQuery } from './adminSections.js'
+import { DocumentsView } from './documents/DocumentsView.jsx'
+import { EMPTY_UPLOAD_SOURCE, hasUploadExtension, UPLOAD_FORMAT_LABEL } from './documents/uploadFiles.js'
+import { FirstVisitGuide } from './guide/FirstVisitGuide.jsx'
 
-// 업로드 허용 형식. 백엔드 DocumentFileType, AI 서버 ALLOWED_EXTENSIONS와 같게 유지한다
-const UPLOAD_EXTENSIONS = ['pdf', 'hwp', 'hwpx', 'docx', 'pptx', 'xlsx', 'html', 'htm']
-const UPLOAD_ACCEPT = UPLOAD_EXTENSIONS.map((extension) => `.${extension}`).join(',')
-const UPLOAD_FORMAT_LABEL = 'PDF, HWP, HWPX, DOCX, PPTX, XLSX, HTML'
-// 한컴 HWP 공개 문서 사용 조건: 제품 화면·설명서·도움말·소스에 이 문구를 적는다
-const HWP_SPEC_NOTICE = '본 제품은 한컴의 HWP 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.'
-
-const EMPTY_UPLOAD_SOURCE = { sourceUrl: '', sourcePostedAt: '', academicYear: '' }
 const PROCESSING_FAILED_MESSAGE = '문서 색인 처리에 실패했습니다.'
+// 후보(추천) 만들기가 끝났는지 읽는 간격과 최대 대기
+const CANDIDATES_POLL_MS = 2000
+const CANDIDATES_TIMEOUT_MS = 3 * 60 * 1000
 
-function hasUploadExtension(file) {
-  const name = file?.name ?? ''
-  const dotIndex = name.lastIndexOf('.')
-  if (dotIndex < 0) return false
-  return UPLOAD_EXTENSIONS.includes(name.slice(dotIndex + 1).toLowerCase())
-}
-
-function formatFileSize(size) {
-  if (!Number.isFinite(size) || size <= 0) return '-'
-  if (size < 1024 * 1024) return `${Math.round(size / 1024)}KB`
-  return `${(size / 1024 / 1024).toFixed(1)}MB`
-}
-
-function formatDate(value) {
-  if (!value) return '-'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '-'
-  return new Intl.DateTimeFormat('ko-KR', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date)
+// 섹션 지도에서 load가 있는 섹션은 처음 열 때 불러온다. 같은 컴포넌트를 다시 만들지 않게 모듈에 둔다
+const lazySections = new Map()
+function lazySection(section) {
+  if (!lazySections.has(section.id)) {
+    lazySections.set(section.id, lazy(section.load))
+  }
+  return lazySections.get(section.id)
 }
 
 function formatDateTime(value) {
@@ -104,6 +90,9 @@ function formatPercent(rate) {
 
 function AdminDashboardPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { sectionId: activeSection, params: sectionParams } = readSectionQuery(searchParams.toString())
+  const documentsRootRef = useRef(null)
   const fileInputRef = useRef(null)
   const displayedUploadProgressPercentRef = useRef(0)
   const [documents, setDocuments] = useState([])
@@ -130,7 +119,12 @@ function AdminDashboardPage() {
   const [isUploadDragActive, setIsUploadDragActive] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   const [isRailCollapsed, setIsRailCollapsed] = useState(false)
-  const [activeSection, setActiveSection] = useState('dashboard')
+  const [documentFilter, setDocumentFilter] = useState('all')
+  const [documentQuery, setDocumentQuery] = useState('')
+  const [listErrorMessage, setListErrorMessage] = useState('')
+  // 문서 id → 'running' | 'failed'. 올린 뒤 후보(추천)를 만드는 동안 행에 보인다
+  const [candidateStates, setCandidateStates] = useState({})
+  const [syncingIds, setSyncingIds] = useState([])
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [selectedDocument, setSelectedDocument] = useState(null)
   const [documentChunks, setDocumentChunks] = useState([])
@@ -144,15 +138,13 @@ function AdminDashboardPage() {
   const [isPromptSaving, setIsPromptSaving] = useState(false)
   const [isLoggingOut, setIsLoggingOut] = useState(false)
 
-  const filteredDocuments = useMemo(() => {
-    if (selectedCategory === '전체') return documents
-    return documents.filter((document) => (document.categoryName || '미분류') === selectedCategory)
-  }, [documents, selectedCategory])
-
   const hasProcessingDocuments = useMemo(
     () => documents.some((document) => document.processingStatus === 'PROCESSING'),
     [documents],
   )
+
+  const activeSectionEntry = findSection(activeSection)
+  const LoadedSection = activeSectionEntry?.load ? lazySection(activeSectionEntry) : null
 
   const totalChunks = documents.reduce((sum, document) => sum + (document.chunkCount ?? 0), 0)
   const isPromptDirty = systemPrompt !== (promptConfig?.systemPrompt ?? '')
@@ -166,10 +158,16 @@ function AdminDashboardPage() {
     setDisplayedUploadProgressPercent(normalizedPercent)
   }
 
+  // 섹션을 주소 쿼리와 잇는다(?section=review&documentId=912). 새로고침에도 남는다
+  const goToSection = (sectionId, params = {}) => {
+    setSearchParams(new URLSearchParams(buildSectionQuery(sectionId, params)))
+  }
+
   const loadDashboard = async ({ silent = false, throwOnError = false } = {}) => {
     if (!silent) {
       setIsLoading(true)
       setErrorMessage('')
+      setListErrorMessage('')
     }
 
     try {
@@ -191,6 +189,7 @@ function AdminDashboardPage() {
     } catch (error) {
       if (!silent) {
         setErrorMessage(error.message)
+        setListErrorMessage(error.message)
       }
       if (throwOnError) {
         throw error
@@ -391,16 +390,70 @@ function AdminDashboardPage() {
         const completedDocument = await waitForDocumentProcessing(uploadResult.documentId)
         await finishUploadProgress()
         showUploadComplete(completedDocument)
+        startCandidates(uploadResult)
         return
       }
 
       await loadDashboard({ silent: true })
       await finishUploadProgress()
       showUploadComplete(uploadResult)
+      startCandidates(uploadResult)
     } catch (error) {
       setErrorMessage(error.message)
     } finally {
       setIsUploading(false)
+    }
+  }
+
+  // 검토 모드로 올라간 문서(검토 대기)면 후보(추천) 만들기를 부르고 끝날 때까지 행에 「추천 만드는 중」을 보인다.
+  // 검토 모드를 모르는 backend는 응답에 reviewStatus가 없으므로 부르지 않는다
+  const startCandidates = async (uploadResult) => {
+    const documentId = uploadResult?.documentId
+    if (documentId == null || uploadResult?.reviewStatus !== 'PENDING') return
+
+    const setCandidateState = (state) =>
+      setCandidateStates((current) => {
+        const next = { ...current }
+        if (state) next[documentId] = state
+        else delete next[documentId]
+        return next
+      })
+
+    setCandidateState('running')
+    try {
+      await createReviewCandidates(documentId)
+      const startedAt = Date.now()
+      while (Date.now() - startedAt < CANDIDATES_TIMEOUT_MS) {
+        await sleep(CANDIDATES_POLL_MS)
+        const status = (await getDocumentReview(documentId))?.review?.candidatesStatus
+        if (status === 'READY') {
+          setCandidateState(null)
+          return
+        }
+        if (status === 'FAILED') break
+      }
+      setCandidateState('failed')
+    } catch {
+      // 실패 이유는 검토 화면이 보인다(「다시 만들기」). 목록에는 실패만 표시한다
+      setCandidateState('failed')
+    }
+  }
+
+  const handleSyncIndex = async (document) => {
+    if (syncingIds.includes(document.id)) return
+    setSyncingIds((current) => [...current, document.id])
+    setMessage('')
+    setErrorMessage('')
+    setLastUploadSummary(null)
+    setUploadProgress(null)
+    try {
+      await syncIndex([document.id])
+      setMessage('색인을 DB 값에 맞추고 있어요.')
+      await loadDashboard({ silent: true })
+    } catch (error) {
+      setErrorMessage(error.message)
+    } finally {
+      setSyncingIds((current) => current.filter((id) => id !== document.id))
     }
   }
 
@@ -519,34 +572,17 @@ function AdminDashboardPage() {
         </div>
 
         <nav className="admin-rail__nav" aria-label="관리자 섹션">
-          <button
-            type="button"
-            className={activeSection === 'dashboard' ? 'admin-rail__item admin-rail__item--active' : 'admin-rail__item'}
-            onClick={() => setActiveSection('dashboard')}
-          >
-            대시보드
-          </button>
-          <button
-            type="button"
-            className={activeSection === 'documents' ? 'admin-rail__item admin-rail__item--active' : 'admin-rail__item'}
-            onClick={() => setActiveSection('documents')}
-          >
-            문서
-          </button>
-          <button
-            type="button"
-            className={activeSection === 'prompt' ? 'admin-rail__item admin-rail__item--active' : 'admin-rail__item'}
-            onClick={() => setActiveSection('prompt')}
-          >
-            프롬프트
-          </button>
-          <button
-            type="button"
-            className={activeSection === 'unanswered' ? 'admin-rail__item admin-rail__item--active' : 'admin-rail__item'}
-            onClick={() => setActiveSection('unanswered')}
-          >
-            못 답한 질문
-          </button>
+          {menuSections().map((section) => (
+            <button
+              key={section.id}
+              type="button"
+              className={activeSection === section.id ? 'admin-rail__item admin-rail__item--active' : 'admin-rail__item'}
+              aria-current={activeSection === section.id ? 'page' : undefined}
+              onClick={() => goToSection(section.id)}
+            >
+              {section.label}
+            </button>
+          ))}
         </nav>
 
         <div className="admin-rail__bottom">
@@ -626,165 +662,58 @@ function AdminDashboardPage() {
         )}
 
         {activeSection === 'documents' && (
-          <section className="admin-view" aria-labelledby="admin-documents-title">
-            <div className="admin-section__header">
-              <div>
-                <p>Documents</p>
-                <h1 id="admin-documents-title">문서 관리</h1>
-              </div>
-              <div className="category-filter" aria-label="카테고리 필터">
-                {['전체', ...categories.map((category) => category.name), '미분류'].map((name) => (
-                  <button
-                    key={name}
-                    type="button"
-                    className={selectedCategory === name ? 'filter-chip filter-chip--active' : 'filter-chip'}
-                    onClick={() => setSelectedCategory(name)}
-                  >
-                    {name}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="document-grid">
-              <form className="upload-panel" onSubmit={handleUpload}>
-                <label
-                  className={[
-                    'upload-drop',
-                    isUploadDragActive ? 'upload-drop--active' : '',
-                    isUploading ? 'upload-drop--disabled' : '',
-                  ].filter(Boolean).join(' ')}
-                  onDragEnter={handleUploadDragEnter}
-                  onDragOver={handleUploadDragOver}
-                  onDragLeave={handleUploadDragLeave}
-                  onDrop={handleUploadDrop}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept={UPLOAD_ACCEPT}
-                    onChange={handleFileInputChange}
-                    disabled={isUploading}
-                  />
-                  <span>{selectedFile ? selectedFile.name : `${UPLOAD_FORMAT_LABEL} 업로드`}</span>
-                  <small>{selectedFile ? formatFileSize(selectedFile.size) : '학교 안내 문서를 추가합니다.'}</small>
-                </label>
-                <label className="upload-category">
-                  문서 카테고리
-                  <select
-                    value={selectedUploadCategoryId}
-                    onChange={(event) => setSelectedUploadCategoryId(event.target.value)}
-                    disabled={isUploading}
-                  >
-                    <option value="">미분류</option>
-                    {categories.map((category) => (
-                      <option key={category.id} value={category.id}>
-                        {category.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <details className="upload-more">
-                  <summary>추가 정보 (선택)</summary>
-                  <label className="upload-category">
-                    원래 주소
-                    <input
-                      type="url"
-                      value={uploadSource.sourceUrl}
-                      onChange={(event) => setUploadSource((current) => ({ ...current, sourceUrl: event.target.value }))}
-                      placeholder="https://"
-                      disabled={isUploading}
-                    />
-                  </label>
-                  <label className="upload-category">
-                    게시일
-                    <input
-                      type="date"
-                      value={uploadSource.sourcePostedAt}
-                      onChange={(event) => setUploadSource((current) => ({ ...current, sourcePostedAt: event.target.value }))}
-                      disabled={isUploading}
-                    />
-                  </label>
-                  <label className="upload-category">
-                    학년도
-                    <input
-                      type="number"
-                      min="1990"
-                      max="2100"
-                      value={uploadSource.academicYear}
-                      onChange={(event) => setUploadSource((current) => ({ ...current, academicYear: event.target.value }))}
-                      placeholder="예: 2026"
-                      disabled={isUploading}
-                    />
-                  </label>
-                </details>
-                <button type="submit" className="admin-primary-button" disabled={!selectedFile || isUploading}>
-                  {isUploading ? '업로드 중' : '업로드'}
-                </button>
-                <p className="upload-notice">{HWP_SPEC_NOTICE}</p>
-              </form>
-
-              <form className="category-panel" onSubmit={handleCreateCategory}>
-                <label>
-                  카테고리 추가
-                  <input
-                    value={categoryName}
-                    onChange={(event) => setCategoryName(event.target.value)}
-                    placeholder="예: 입학"
-                  />
-                </label>
-                <button type="submit" className="admin-ghost-button" disabled={!categoryName.trim()}>
-                  추가
-                </button>
-              </form>
-            </div>
-
-            <div className="document-list" aria-label="문서 목록">
-              {isLoading ? (
-                <p className="admin-empty">문서를 불러오는 중입니다.</p>
-              ) : filteredDocuments.length > 0 ? (
-                filteredDocuments.map((document) => (
-                  <article key={document.id} className="document-row">
-                    <button
-                      type="button"
-                      className="document-row__open"
-                      onClick={() => handleOpenDocumentChunks(document)}
-                      disabled={document.processingStatus !== 'READY' && document.processingStatus != null}
-                    >
-                      <span>
-                        <strong>
-                          {document.processingStatus === 'FAILED' && <em className="document-row__failed">실패</em>}
-                          {document.originalName}
-                        </strong>
-                        <span className="document-row__meta">
-                          <small>
-                            {document.categoryName || '미분류'}
-                            {document.academicYear && ` · ${document.academicYear}학년도`}
-                            {` · ${formatFileSize(document.fileSize)} · ${document.chunkCount} chunks`}
-                            {formatDuration(document.processingDurationMs) && ` · 처리 ${formatDuration(document.processingDurationMs)}`}
-                          </small>
-                        </span>
-                        {document.processingStatus === 'FAILED' && document.processingError && (
-                          <span className="document-row__error">{document.processingError}</span>
-                        )}
-                      </span>
-                    </button>
-                    <time>{formatDate(document.createdAt)}</time>
-                    <button
-                      type="button"
-                      className="admin-text-button admin-text-button--delete"
-                      onClick={() => setDeleteTarget(document)}
-                      disabled={isUploading || isDeleting || document.processingStatus === 'PROCESSING'}
-                    >
-                      삭제
-                    </button>
-                  </article>
-                ))
-              ) : (
-                <p className="admin-empty">등록된 문서가 없습니다.</p>
-              )}
-            </div>
-          </section>
+          <div ref={documentsRootRef} className="admin-section-root">
+            <DocumentsView
+              documents={documents}
+              categories={categories}
+              isLoading={isLoading}
+              loadError={listErrorMessage}
+              onRetry={() => loadDashboard()}
+              filter={documentFilter}
+              onFilterChange={setDocumentFilter}
+              query={documentQuery}
+              onQueryChange={setDocumentQuery}
+              category={selectedCategory}
+              onCategoryChange={setSelectedCategory}
+              candidateStates={candidateStates}
+              canReview={Boolean(findSection('review'))}
+              onOpenReview={(document) => goToSection('review', { documentId: document.id })}
+              onOpenChunks={handleOpenDocumentChunks}
+              onDelete={setDeleteTarget}
+              onSyncIndex={handleSyncIndex}
+              syncingIds={syncingIds}
+              isBusy={isUploading || isDeleting}
+              upload={{
+                fileInputRef,
+                selectedFile,
+                categoryId: selectedUploadCategoryId,
+                onCategoryIdChange: setSelectedUploadCategoryId,
+                source: uploadSource,
+                onSourceChange: setUploadSource,
+                isUploading,
+                isDragActive: isUploadDragActive,
+                dragHandlers: {
+                  onDragEnter: handleUploadDragEnter,
+                  onDragOver: handleUploadDragOver,
+                  onDragLeave: handleUploadDragLeave,
+                  onDrop: handleUploadDrop,
+                },
+                onFileChange: handleFileInputChange,
+                onSubmit: handleUpload,
+              }}
+              categoryForm={{
+                name: categoryName,
+                onNameChange: setCategoryName,
+                onSubmit: handleCreateCategory,
+              }}
+            />
+            <FirstVisitGuide
+              key="documents"
+              screen="documents"
+              rootRef={documentsRootRef}
+              ready={!isLoading && !isUploading && !listErrorMessage}
+            />
+          </div>
         )}
 
         {activeSection === 'prompt' && (
@@ -829,6 +758,12 @@ function AdminDashboardPage() {
         )}
 
         {activeSection === 'unanswered' && <UnansweredQuestions />}
+
+        {LoadedSection && (
+          <Suspense fallback={<p className="admin-empty">화면을 불러오는 중이에요.</p>}>
+            <LoadedSection key={activeSection} params={sectionParams} onNavigate={goToSection} />
+          </Suspense>
+        )}
       </main>
 
       {isUploading && (
