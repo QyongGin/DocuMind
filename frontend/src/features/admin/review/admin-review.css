@@ -1,0 +1,510 @@
+/* 검토 화면(명세 9-3절). 색은 관리자 화면 변수(App.css :root)를 쓴다. 밝은 화면만. */
+
+.admin-review {
+  color-scheme: light;
+  min-width: 0;
+}
+
+.rev {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  max-width: 760px;
+}
+
+.rev h3,
+.rev legend {
+  margin: 0 0 10px;
+  padding: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.rev-muted {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.rev-strong {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.rev-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.rev-warn {
+  color: var(--action-blue);
+}
+
+.rev-line {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 버튼 */
+.rev-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 14px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rev-button:hover:not(:disabled) {
+  border-color: var(--action-blue);
+  color: var(--action-blue);
+}
+
+.rev-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.rev-button--primary {
+  border-color: var(--action-blue);
+  color: #ffffff;
+  background: var(--action-blue);
+}
+
+.rev-button--primary:hover:not(:disabled) {
+  color: #ffffff;
+  background: var(--action-blue-strong);
+}
+
+.rev-button--danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.rev-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* rev-1 머리 */
+.rev-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.rev-head__title {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.rev-head__title h1 {
+  margin: 0 0 6px;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.rev-head__side {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+}
+
+.rev-save {
+  min-height: 18px;
+}
+
+/* 알림 줄 */
+.rev-notice,
+.rev-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--action-blue-soft);
+  font-size: 14px;
+}
+
+.rev-alert {
+  background: #fdf0ef;
+}
+
+.rev-alert > span,
+.rev-notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* rev-2 탭 */
+.rev-tabs {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.rev-tabs__tab {
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-muted);
+  background: transparent;
+  font-size: 15px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.rev-tabs__tab--on {
+  border-bottom-color: var(--action-blue);
+  color: var(--action-blue);
+  font-weight: 650;
+}
+
+.rev-tab {
+  display: grid;
+  gap: 24px;
+  padding-top: 20px;
+  min-width: 0;
+}
+
+.rev-block {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* 고르기 */
+.rev-options {
+  display: grid;
+  gap: 4px;
+}
+
+.rev-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+
+.rev-option input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--action-blue);
+}
+
+.rev-option__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rev-option__text strong {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.rev-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 16px;
+}
+
+.rev-input:focus {
+  outline: 2px solid var(--action-blue);
+  outline-offset: 1px;
+}
+
+.rev-input--year {
+  max-width: 140px;
+  margin-top: 10px;
+}
+
+.rev-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rev-chip {
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.rev-chip span {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.rev-chip--on {
+  border-color: var(--action-blue);
+  color: var(--action-blue);
+  background: var(--action-blue-soft);
+  font-weight: 650;
+}
+
+.rev-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.rev-chips + .rev-line {
+  margin-top: 8px;
+}
+
+/* grp-2 같이 묶을 문서 */
+.rev-members,
+.rev-results,
+.rev-check-items,
+.rev-check-rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rev-member {
+  display: flex;
+  gap: 10px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.rev-member input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--action-blue);
+}
+
+.rev-member__body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rev-member__title {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.rev-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.rev-signal {
+  color: var(--ink-soft);
+}
+
+.rev-signal--on {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.rev-evidence summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--action-blue);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.rev-signals--narrow,
+.rev-evidence--narrow {
+  display: none;
+}
+
+.rev-evidence ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* grp-3 찾아 넣기 */
+.rev-search {
+  display: flex;
+  gap: 8px;
+}
+
+.rev-search .rev-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rev-results li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.rev-results__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rev-search + .rev-muted,
+.rev-search + .rev-error,
+.rev-search + .rev-results {
+  margin-top: 8px;
+}
+
+/* grp-6 검색에 넣기 */
+.rev-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rev-toggle input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--action-blue);
+}
+
+/* 검사 탭 */
+.rev-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 0 12px;
+}
+
+.rev-check-item {
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.rev-check-item__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 4px;
+  color: var(--ink);
+}
+
+summary.rev-check-item__head {
+  cursor: pointer;
+}
+
+.rev-check-row {
+  display: grid;
+  gap: 8px;
+  padding: 10px 4px 12px 16px;
+  border-top: 1px solid var(--hairline-soft);
+  font-size: 14px;
+}
+
+.rev-block > .rev-button + .rev-muted,
+.rev-block > .rev-button + .rev-error {
+  margin-top: 8px;
+}
+
+/* 빈 화면, 불러오는 중, 오류 */
+.rev-state {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 40px 0;
+  color: var(--ink-muted);
+  font-size: 15px;
+  text-align: center;
+}
+
+.rev-state__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 22px;
+}
+
+.rev-state--error p {
+  margin: 0;
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .rev-head__side {
+    justify-items: start;
+    width: 100%;
+  }
+
+  .rev-head__title h1 {
+    font-size: 22px;
+  }
+
+  .rev-signals--wide {
+    display: none;
+  }
+
+  .rev-signals--narrow {
+    display: flex;
+    margin-top: 4px;
+  }
+
+  .rev-evidence--narrow {
+    display: block;
+  }
+}

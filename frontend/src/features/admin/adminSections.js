@@ -13,6 +13,7 @@
 export const ADMIN_SECTIONS = [
   { id: 'dashboard', label: '대시보드', menu: true },
   { id: 'documents', label: '문서', menu: true, guide: 'documents' },
+  { id: 'review', label: '검토', menu: false, params: ['documentId'], guide: 'review', load: () => import('./review/ReviewSection.jsx') },
   {
     id: 'groups',
     label: '묶음',
