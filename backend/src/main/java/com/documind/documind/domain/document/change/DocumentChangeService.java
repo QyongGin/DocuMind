@@ -9,6 +9,7 @@ import com.documind.documind.domain.document.change.DocumentChange.Method;
 import com.documind.documind.domain.document.change.DocumentChange.Status;
 import com.documind.documind.domain.document.change.DocumentChangeItem.Field;
 import com.documind.documind.domain.document.change.DocumentChangeItem.IndexStatus;
+import com.documind.documind.domain.document.review.DocumentReview;
 import com.documind.documind.domain.document.review.DocumentReviewRepository;
 import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.ErrorCode;
@@ -18,6 +19,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -63,6 +67,9 @@ public class DocumentChangeService {
     private static final Set<Field> INDEXED = EnumSet.of(Field.GROUP_KEY, Field.ACADEMIC_YEAR, Field.SEARCH_EXCLUDED,
             Field.NOTES_LEDGER);
     private static final Set<Field> REINDEX_FIELDS = EnumSet.of(Field.SEARCH_EXCLUDED, Field.NOTES_LEDGER);
+    // 되돌리지 않는 종류(5-4절)
+    private static final Set<DocumentChange.Kind> NOT_REVERTIBLE = EnumSet.of(DocumentChange.Kind.IMPORT,
+            DocumentChange.Kind.INDEX_SYNC);
     private static final String UNEXPECTED = "AI 서버에 넣지 못했어요.";
     private static final String QUEUE_FULL = "반영을 기다리는 일이 많아 시작하지 못했어요. 잠시 뒤 다시 해 주세요.";
 
@@ -153,9 +160,58 @@ public class DocumentChangeService {
             DocumentChange change = changeRepository.findById(changeId)
                     .orElseThrow(() -> new CustomException(ErrorCode.CHANGE_NOT_FOUND));
             List<DocumentChangeItem> items = itemRepository.findAllByChangeIdOrderByIdAsc(changeId);
-            String createdBy = userRepository.findById(change.getCreatedBy()).map(User::getUsername).orElse(null);
-            return DocumentChangeResponse.of(change, items, createdBy, preview(change), notesLedgerMissing(items));
+            return response(change, items);
         });
+    }
+
+    /**
+     * 반영 목록(최신순, 항목 없이).
+     *
+     * @param documentId 그 문서를 건드린 반영만. 거르지 않으면 null
+     * @param groupKey   그 묶음 값을 바꿨거나 지금 그 묶음 문서를 건드린 반영만. 거르지 않으면 null
+     * @param page       쪽 번호(0부터)
+     * @param size       쪽 크기(1~100)
+     * @return 반영 한 쪽
+     */
+    public DocumentChangeListResponse list(Long documentId, String groupKey, int page, int size) {
+        return transactionTemplate.execute(status -> {
+            Page<DocumentChange> changes = changeRepository.search(documentId, groupKey, Field.GROUP_KEY,
+                    PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id")));
+            List<DocumentChangeListResponse.Entry> entries = changes.getContent().stream()
+                    .map(change -> DocumentChangeListResponse.Entry.of(
+                            response(change, itemRepository.findAllByChangeIdOrderByIdAsc(change.getId()))))
+                    .toList();
+            return new DocumentChangeListResponse(entries, changes.getTotalElements(), page, size);
+        });
+    }
+
+    /**
+     * 반영 하나를 되돌린다(5-4절). 항목의 앞 값을 목표로 같은 규칙(방법 고르기, 순서, 실패 처리)으로 반영하고, 성공하면 원래
+     * 반영을 REVERTED로 둔다. 검토 대기로 돌아간 문서는 열린 검토가 없으면 새로 연다.
+     *
+     * @param changeId  되돌릴 반영
+     * @param createdBy 요청한 관리자(users.id)
+     * @return 새 반영(REVERT)의 번호, 상태, 방법
+     * @throws CustomException 없으면 CHANGE_NOT_FOUND, 반영됨이 아니거나 대장 넣기, 색인 맞추기면 CHANGE_NOT_REVERTIBLE, 뒤에
+     *                         같은 문서를 건드린 반영이 있으면 CHANGE_NOT_LATEST({@code detail.blockingChangeId}), 그 밖은
+     *                         {@link #apply}와 같다
+     */
+    public ChangeResult revert(Long changeId, Long createdBy) {
+        ChangeCommand command = transactionTemplate.execute(status -> {
+            DocumentChange change = changeRepository.findById(changeId)
+                    .orElseThrow(() -> new CustomException(ErrorCode.CHANGE_NOT_FOUND));
+            requireRevertible(change);
+            Map<Long, Map<Field, String>> beforeValues = new LinkedHashMap<>();
+            for (DocumentChangeItem item : itemRepository.findAllByChangeIdOrderByIdAsc(changeId)) {
+                beforeValues.computeIfAbsent(item.getDocumentId(), id -> new EnumMap<>(Field.class))
+                        .put(item.getField(), item.getBeforeValue());
+            }
+            List<ChangeTarget> targets = beforeValues.entrySet().stream()
+                    .map(entry -> ChangeTarget.ofItemValues(entry.getKey(), entry.getValue())).toList();
+            return ChangeCommand.of(DocumentChange.Kind.REVERT, write(Map.of("revertsChangeId", changeId)),
+                    createdBy, targets).reverting(changeId);
+        });
+        return apply(command);
     }
 
     // ---- ① 시작(트랜잭션 하나)
@@ -163,6 +219,11 @@ public class DocumentChangeService {
     private Run start(ChangeCommand command) {
         List<Long> ids = command.targets().stream().map(ChangeTarget::documentId).toList();
         Map<Long, Document> documents = lock(ids);
+        if (command.revertsChangeId() != null) {
+            // 문서를 잠근 뒤 다시 본다. 같은 반영을 두 번 되돌리거나 그 사이에 새 반영이 끼면 여기서 막힌다
+            requireRevertible(changeRepository.findById(command.revertsChangeId())
+                    .orElseThrow(() -> new CustomException(ErrorCode.CHANGE_NOT_FOUND)));
+        }
         Map<Long, DocumentChangeWriter.State> before = new LinkedHashMap<>();
         documents.values().forEach(document -> before.put(document.getId(), writer.read(document)));
 
@@ -359,6 +420,7 @@ public class DocumentChangeService {
         }
         if (change.getRevertsChangeId() != null) {
             changeRepository.findById(change.getRevertsChangeId()).ifPresent(DocumentChange::markReverted);
+            reopenReviews(change.getId());
         }
         change.markApplied();
     }
@@ -519,7 +581,45 @@ public class DocumentChangeService {
                                 elapsedOf(document)))));
     }
 
+    // ---- 되돌리기 도우미
+
+    private void requireRevertible(DocumentChange change) {
+        if (change.getStatus() != Status.APPLIED || NOT_REVERTIBLE.contains(change.getKind())) {
+            throw new CustomException(ErrorCode.CHANGE_NOT_REVERTIBLE);
+        }
+        Long blocking = laterChange(change);
+        if (blocking != null) {
+            throw new CustomException(ErrorCode.CHANGE_NOT_LATEST, ErrorCode.CHANGE_NOT_LATEST.getMessage(),
+                    Map.of("blockingChangeId", blocking));
+        }
+    }
+
+    private Long laterChange(DocumentChange change) {
+        return changeRepository.findLaterChange(change.getId(), Status.APPLIED, DocumentChange.Kind.INDEX_SYNC);
+    }
+
+    private boolean revertible(DocumentChange change) {
+        return change.getStatus() == Status.APPLIED && !NOT_REVERTIBLE.contains(change.getKind())
+                && laterChange(change) == null;
+    }
+
+    // 되돌리기로 검토 대기가 된 문서에 열린 검토가 없으면 새로 연다(초안은 B3 검토 API가 채운다)
+    private void reopenReviews(Long changeId) {
+        itemRepository.findAllByChangeIdOrderByIdAsc(changeId).stream()
+                .filter(item -> item.getField() == Field.REVIEW_STATUS)
+                .filter(item -> DocumentReviewStatus.PENDING.name().equals(item.getAfterValue()))
+                .map(DocumentChangeItem::getDocumentId)
+                .filter(id -> reviewRepository.findByDocumentIdAndState(id, DocumentReview.State.OPEN).isEmpty())
+                .forEach(id -> reviewRepository.save(DocumentReview.open(id, DocumentReview.Method.RULE)));
+    }
+
     // ---- 도우미
+
+    private DocumentChangeResponse response(DocumentChange change, List<DocumentChangeItem> items) {
+        String createdBy = userRepository.findById(change.getCreatedBy()).map(User::getUsername).orElse(null);
+        return DocumentChangeResponse.of(change, items, createdBy, revertible(change), preview(change),
+                notesLedgerMissing(items));
+    }
 
     private void markItems(Long changeId, Long documentId, IndexStatus status) {
         transactionTemplate.executeWithoutResult(tx -> itemRepository.findAllByChangeIdOrderByIdAsc(changeId).stream()

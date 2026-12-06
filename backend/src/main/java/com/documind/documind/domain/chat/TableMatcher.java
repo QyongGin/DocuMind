@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * <p>머리글이 비슷한 표 가운데 서로 하나뿐인 첫째일 때만 짝이다. 하나로 정해지지 않으면 짝이 없다(틀린 표보다 버튼이 없는
  * 쪽이 낫다). 표 제목이 같은 표가 있으면 그 가운데서만 고른다. 특정 문서나 표 번호를 조건으로 쓰지 않는다.</p>
  */
-final class TableMatcher {
+public final class TableMatcher {
 
     /**
      * 짝으로 볼 머리글 겹침의 최소. 대장의 여러 해 PDF에서 쟀다: 해마다 머리글이 조금씩 바뀐 같은 표는 0.58 이상,
@@ -37,7 +37,7 @@ final class TableMatcher {
      * @param theirs      다른 해 문서의 표 목록
      * @return 짝인 표의 번호(theirs 안). 하나로 정해지지 않으면 비어 있다
      */
-    static Optional<Integer> match(List<Summary> mine, int tableNumber, List<Summary> theirs) {
+    public static Optional<Integer> match(List<Summary> mine, int tableNumber, List<Summary> theirs) {
         Optional<Summary> target = mine.stream().filter(table -> table.tableNumber() == tableNumber).findFirst();
         if (target.isEmpty()) {
             return Optional.empty();
