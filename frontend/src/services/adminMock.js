@@ -222,9 +222,11 @@ const CHECK_RESULTS = {
   NOTES_MISSING: { level: 'OK', count: 0, rows: [] },
   NOTES_CHANGED: { level: 'WARN', count: 1, rows: [{ documentId: 620, tableNumber: 1, added: 1, removed: 0, changeId: 301 }] },
   WEAK_MEMBERS: { level: 'OK', count: 0, rows: [] },
-  INDEX_MISMATCH: { level: 'WARN', count: 2, rows: [
+  INDEX_MISMATCH: { level: 'WARN', count: 3, rows: [
     { documentId: 621, field: 'GROUP_KEY', db: '가나대학 학사일정', index: ['가나대학 학사 일정'], fix: 'INDEX_SYNC' },
     { documentId: 600, field: 'INDEX_MISSING', db: null, index: [], fix: 'INDEX_SYNC' },
+    // DB에 주석 확인이 없고 색인만 참이면 맞추기 대신 주석 대장을 넣는다
+    { documentId: 590, field: 'NOTES_REVIEWED', db: false, index: [true], fix: 'NOTES_IMPORT' },
   ] },
   DUPLICATE_CONTENT: { level: 'OK', count: 0, rows: [] },
 }

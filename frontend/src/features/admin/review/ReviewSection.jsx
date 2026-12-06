@@ -19,7 +19,7 @@ import { PreviewSheet } from '../preview/PreviewSheet.jsx'
 import { buildCheckRequest, CHECK_ITEMS, defaultCheckScope } from './reviewChecks.js'
 import { applyInherited, buildNotesDraft, countInheritChanges, notesFromTables } from './noteRanges.js'
 import { NotesTab } from './NotesTab.jsx'
-import { buildDraftBody, draftFromReview, isStaleDraftError, memberRows, toggleMember } from './reviewDraft.js'
+import { buildDraftBody, draftFromReview, memberRows, saveErrorState, toggleMember } from './reviewDraft.js'
 import { ReviewView } from './ReviewView.jsx'
 import './admin-review.css'
 
@@ -119,7 +119,7 @@ function ReviewScreen({ documentId, onNavigate }) {
         return saved
       } catch (error) {
         if (aliveRef.current) {
-          setSave({ status: isStaleDraftError(error) ? 'stale' : 'error', error: error.message })
+          setSave(saveErrorState(error))
         }
         throw error
       }

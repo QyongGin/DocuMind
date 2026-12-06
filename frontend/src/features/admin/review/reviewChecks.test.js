@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildCheckRequest, CHECK_ITEMS, checkRowLinks, checkRowText, checkSummaryText, checkTargetText, defaultCheckScope } from './reviewChecks.js'
+import { buildCheckRequest, CHECK_ITEMS, checkRowLinks, checkRowText, checkSummaryText, checkTargetText, defaultCheckScope, NOTES_IMPORT_TEXT } from './reviewChecks.js'
 
 const allItems = CHECK_ITEMS.map((item) => item.id)
 
@@ -53,13 +53,13 @@ test('결과 줄 글자', () => {
 
 test('결과 줄 링크: 문서, 묶음, 색인 맞추기', () => {
   assert.deepEqual(checkRowLinks({ groupKey: '가나대학 학사일정', documentIds: [620, 621] }), {
-    documentIds: [620, 621], groupKey: '가나대학 학사일정', syncDocumentId: null,
+    documentIds: [620, 621], groupKey: '가나대학 학사일정', syncDocumentId: null, notesImport: false,
   })
   assert.deepEqual(checkRowLinks({ documentId: 621, fix: 'INDEX_SYNC' }), {
-    documentIds: [621], groupKey: null, syncDocumentId: 621,
+    documentIds: [621], groupKey: null, syncDocumentId: 621, notesImport: false,
   })
   assert.deepEqual(checkRowLinks({ documentId: 510, closestDocumentId: 511, groupKey: 'g' }), {
-    documentIds: [510, 511], groupKey: 'g', syncDocumentId: null,
+    documentIds: [510, 511], groupKey: 'g', syncDocumentId: null, notesImport: false,
   })
 })
 
@@ -78,4 +78,11 @@ test('반영 뒤 검사 한 줄: 볼 것(WARN) 항목 수, SKIPPED와 OK는 세�
   assert.equal(checkSummaryText(result), '검사에서 볼 것 2가지가 있어요.')
   assert.equal(checkSummaryText({ status: 'DONE', items: [{ level: 'OK' }] }), '검사에서 볼 것이 없어요.')
   assert.equal(checkSummaryText({ status: 'FAILED', items: [] }), '검사하지 못했어요.')
+})
+
+test('주석 확인 어긋남의 고침이 NOTES_IMPORT면 색인 맞추기 대신 대장 넣기 안내', () => {
+  const row = { documentId: 21, field: 'NOTES_REVIEWED', db: false, index: [true], fix: 'NOTES_IMPORT' }
+  assert.deepEqual(checkRowLinks(row), { documentIds: [21], groupKey: null, syncDocumentId: null, notesImport: true })
+  assert.equal(checkRowText('INDEX_MISMATCH', row), '문서 21 주석 확인: DB 안 함, 색인 확인함')
+  assert.equal(NOTES_IMPORT_TEXT, '주석 대장을 먼저 넣어야 해요. 색인 맞추기는 넣은 뒤에 해요.')
 })

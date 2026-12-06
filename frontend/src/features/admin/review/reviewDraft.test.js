@@ -4,6 +4,7 @@ import {
   buildDraftBody,
   draftFromReview,
   isStaleDraftError,
+  saveErrorState,
   memberRows,
   sameYearMembers,
   selectCandidateGroup,
@@ -164,4 +165,13 @@ test('초안 충돌: 코드가 있으면 코드로, 없으면 409로 가른다',
   assert.equal(isStaleDraftError({ status: 409, code: null }), true)
   assert.equal(isStaleDraftError({ status: 400 }), false)
   assert.equal(isStaleDraftError(null), false)
+})
+
+test('저장 오류: 판 어긋남은 stale, 원본 없음(409 ORIGINAL_FILE_MISSING)은 다시 저장 대신 새로 불러오기', () => {
+  assert.equal(saveErrorState({ status: 409, code: 'REVIEW_DRAFT_STALE', message: 'x' }).status, 'stale')
+  const blocked = saveErrorState({ status: 409, code: 'ORIGINAL_FILE_MISSING', message: '원본이 없습니다.' })
+  assert.equal(blocked.status, 'blocked')
+  assert.equal(blocked.error, '원본 파일이 없어 표 주석을 바꿀 수 없어요. 새로 불러와 주세요.')
+  assert.equal(saveErrorState({ status: 409, data: { code: 'ORIGINAL_FILE_MISSING' } }).status, 'blocked')
+  assert.deepEqual(saveErrorState({ status: 500, message: '서버 오류' }), { status: 'error', error: '서버 오류' })
 })

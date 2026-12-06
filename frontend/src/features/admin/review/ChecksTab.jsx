@@ -1,5 +1,5 @@
 // 「검사」 탭(명세 9-3-3절). 그리기만 한다: 범위와 항목을 고르고, 결과 줄에서 고칠 곳으로 간다.
-import { CHECK_ITEMS, CHECK_SCOPES, checkLabel, checkRowLinks, checkRowText, checkTargetText } from './reviewChecks.js'
+import { CHECK_ITEMS, CHECK_SCOPES, checkLabel, checkRowLinks, checkRowText, checkTargetText, NOTES_IMPORT_TEXT } from './reviewChecks.js'
 
 const noop = () => {}
 
@@ -9,6 +9,7 @@ function ResultRow({ itemId, row, syncState, onOpenDocument, onOpenGroup, onSync
   return (
     <li className="rev-check-row">
       <p className="rev-line">{checkRowText(itemId, row)}</p>
+      {links.notesImport && <p className="rev-muted">{NOTES_IMPORT_TEXT}</p>}
       <div className="rev-actions">
         {links.documentIds.map((id) => (
           <button key={id} type="button" className="rev-button" onClick={() => onOpenDocument(id)}>

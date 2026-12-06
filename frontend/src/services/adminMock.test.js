@@ -212,6 +212,11 @@ test('모의: 검사는 범위를 따르고 전체 범위의 약한 구성원은
     oneOf(item.item, ENUMS.checkItem, 'item')
     oneOf(item.level, ENUMS.level, 'level')
   })
+  // 색인 어긋남의 고침은 색인 맞추기나 주석 대장 넣기
+  const mismatch = done.items.find((item) => item.item === 'INDEX_MISMATCH')
+  mismatch.rows.forEach((row) => oneOf(row.fix, ['INDEX_SYNC', 'NOTES_IMPORT'], 'fix'))
+  assert.equal(mismatch.count, mismatch.rows.length)
+  assert.ok(mismatch.rows.some((row) => row.field === 'NOTES_REVIEWED' && row.fix === 'NOTES_IMPORT'))
   const weak = done.items.find((item) => item.item === 'WEAK_MEMBERS')
   assert.equal(weak.level, 'SKIPPED')
   assert.ok(weak.reason)
