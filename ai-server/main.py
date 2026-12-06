@@ -5240,10 +5240,10 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
     })
 
 
-def _review_source_blocks(document_ids: list[str]) -> dict[str, list[dict]]:
-    """문서마다 source_blocks의 원문 청크 블록(검색 제외 문서 포함). 표 원문 블록(OpenDataLoader)은 뺀다.
+def _review_source_blocks(document_ids: list[str], include_odl: bool = False) -> dict[str, list[dict]]:
+    """문서마다 source_blocks의 원문 청크 블록(검색 제외 문서 포함). PDF 표 블록(OpenDataLoader)은 include_odl일 때만 넣는다.
 
-    블록: {chunk_index, text, table_numbers, title, source}. 읽지 못하면 예외를 그대로 낸다.
+    블록: {chunk_index, text, table_numbers, title, source, odl}. PDF 표 블록은 원문 블록 뒤에 둔다. 읽지 못하면 예외를 그대로 낸다.
     """
     if not document_ids:
         return {}
@@ -5254,9 +5254,13 @@ def _review_source_blocks(document_ids: list[str]) -> dict[str, list[dict]]:
         meta = meta or {}
         parent_index = _metadata_int(meta.get("source_parent_chunk_index"))
         chunk_index = _metadata_int(meta.get("chunk_index"))
-        if chunk_index is None or (parent_index is not None and parent_index >= OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET):
+        odl = parent_index is not None and parent_index >= OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET
+        if odl and include_odl:
+            chunk_index = parent_index
+        elif odl or chunk_index is None:
             continue
         blocks.setdefault(str(meta.get("document_id")), []).append({
+            "odl": odl,
             "chunk_index": chunk_index,
             "text": str(text or ""),
             "table_numbers": list(_table_numbers_from_metadata(meta)),
@@ -5274,7 +5278,8 @@ def _review_group_candidates(request: GroupCandidatesRequest) -> dict:
     target = str(request.document_id)
     if target not in catalog:
         raise KeyError(target)
-    blocks = _review_source_blocks(list(catalog))
+    # 원문 블록에서 머리를 못 읽은 PDF 표는 PDF 표 블록에서 머리를 읽는다(review_candidates._table_heads)
+    blocks = _review_source_blocks(list(catalog), include_odl=True)
     docs = []
     for document_id, entry in catalog.items():
         document_blocks = blocks.get(document_id) or []

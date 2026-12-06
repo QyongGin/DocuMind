@@ -98,7 +98,9 @@ def _is_table_block(block: dict) -> bool:
 
 
 def _text_blocks(doc: dict) -> list[str]:
-    return [block.get("text") or "" for block in doc.get("blocks") or () if not _is_table_block(block)]
+    """글 블록. PDF 표 블록(odl)은 원문 블록과 겹치므로 글로 보지 않는다."""
+    return [block.get("text") or "" for block in doc.get("blocks") or ()
+            if not block.get("odl") and not _is_table_block(block)]
 
 
 # ---- 학년도 후보 -------------------------------------------------------------------------------------------
@@ -162,11 +164,16 @@ _ROW = re.compile(r"^\s*\|.*\|\s*$")
 _NOT_HEADER_TEXT = re.compile(r"[\s|]+")
 
 
-def _header_of(text: str) -> list[str]:
+def _header_of(text: str, odl: bool = False) -> list[str]:
+    """머리 줄(표 줄과 구분 줄). PDF 표 블록은 구분 줄이 없을 수 있어 칸 구분이 든 첫 줄을 머리로 본다."""
     lines = [line for line in (text or "").splitlines() if line.strip()]
     for i, line in enumerate(lines):
         if _ROW.match(line) and i + 1 < len(lines) and _SEP.match(lines[i + 1]):
             return [line, lines[i + 1]]
+    if odl:
+        for line in lines:
+            if " | " in line:
+                return [line]
     return []
 
 
@@ -186,15 +193,18 @@ def _header_grams(header: list[str]) -> frozenset:
 
 
 def _table_heads(doc: dict) -> list[dict]:
-    """표 번호마다 그 번호가 처음 나오는 블록의 머리 줄과 조각."""
+    """표 번호마다 그 번호가 처음 나오는 블록의 머리 줄과 조각. 원문 블록에서 머리를 못 읽은 표는 PDF 표 블록(odl)에서 읽는다."""
     first: dict[int, dict] = {}
-    for block in doc.get("blocks") or ():
-        for number in block.get("table_numbers") or ():
-            if number in first:
+    for odl in (False, True):
+        for block in doc.get("blocks") or ():
+            if bool(block.get("odl")) != odl:
                 continue
-            header = _header_of(block.get("text") or "")
-            if header:
-                first[number] = {"tn": number, "header": header, "grams": _header_grams(header)}
+            for number in block.get("table_numbers") or ():
+                if number in first:
+                    continue
+                header = _header_of(block.get("text") or "", odl)
+                if header:
+                    first[number] = {"tn": number, "header": header, "grams": _header_grams(header)}
     return [first[number] for number in sorted(first)]
 
 
@@ -302,6 +312,7 @@ def _pair(a: str, b: str, prep: dict, settings: CandidateSettings) -> dict | Non
     signals["header"] = matched > 0
     if matched:
         evidence["header"] = {"matched_tables": matched, "tables_a": len(pa["tables"]), "tables_b": len(pb["tables"]),
+                              "share": round(matched / max(len(pa["tables"]), len(pb["tables"])), 2),
                               "best": round(best, 2), "line": best_line[:settings.evidence_chars]}
     # 본문 줄
     shared = pa["lines_kept"] & pb["lines_kept"]
@@ -321,12 +332,30 @@ def _pair(a: str, b: str, prep: dict, settings: CandidateSettings) -> dict | Non
             "same_post": pa["post"] is not None and pa["post"] == pb["post"], "evidence": evidence}
 
 
+def _header_many(pair: dict, settings: CandidateSettings) -> bool:
+    """표 머리가 많이 겹침: 겹친 표가 기준 수 이상이고 두 문서 중 표가 많은 쪽 표 수의 기준 비율 이상."""
+    h = pair["evidence"].get("header")
+    return bool(h) and h["matched_tables"] >= max(settings.header_many,
+                                                  settings.header_many_share * max(h["tables_a"], h["tables_b"]))
+
+
 def _is_renamed(pair: dict, settings: CandidateSettings) -> bool:
     """제목은 다른데 표 머리와 본문이 함께 겹치거나 표 머리가 많이 겹치는 짝(제목이 바뀐 같은 종류 문서일 수 있음)."""
-    s, h = pair["signals"], pair["evidence"].get("header")
-    many = bool(h) and h["matched_tables"] >= max(settings.header_many,
-                                                  settings.header_many_share * max(h["tables_a"], h["tables_b"]))
-    return not s["title"] and s["header"] and (s["body"] or many)
+    s = pair["signals"]
+    return not s["title"] and s["header"] and (s["body"] or _header_many(pair, settings))
+
+
+def _year_of(p: dict) -> int | None:
+    """문서 목록의 학년도, 없으면 학년도 후보."""
+    year = p["doc"].get("academic_year")
+    return int(year) if year is not None else p["year"]["year"]
+
+
+def _member_order(pair: dict, prep: dict) -> tuple:
+    """후보 순서: 신호 수, 겹친 표 수, 겹친 표 비율, 제목 가까움, 문서 번호. 구조 값만 쓴다."""
+    h = pair["evidence"].get("header") or {}
+    closeness = title_similarity(prep[pair["a"]]["doc"].get("title"), prep[pair["b"]]["doc"].get("title"))
+    return (-pair["n_signals"], -pair["strong"], -h.get("matched_tables", 0), -h.get("share", 0.0), -closeness, pair["b"])
 
 
 # ---- 묶음 안 약한 구성원 ------------------------------------------------------------------------------------
@@ -384,7 +413,8 @@ def group_review(target_id: str, docs: list[dict], settings: CandidateSettings =
     """문서 하나의 묶음 후보, 학년도 후보, 약한 구성원.
 
     members: 대상과 센 신호(제목, 표 머리, 본문)가 하나 이상 있는 다른 글의 문서. 신호가 많이 겹친 순이다.
-      edition은 제목 뼈대가 같은 짝(해만 다른 판), renamed는 제목이 다른데 표 머리가 겹치는 짝(사람이 본다).
+      edition은 제목 뼈대가 같은 짝(해만 다른 판)이고, 제목 뼈대가 같은 짝이 없는 문서에서는 해가 다르고 표 머리가 많이 겹치는
+      짝도 판이다. renamed는 제목이 다른데 표 머리가 겹치는 짝(사람이 본다). 순서는 _member_order.
     weak: 검토할 묶음(대상이 묶음 값을 가졌으면 그 묶음의 문서, 아니면 대상과 edition 후보) 안 약한 구성원.
     대상이 docs에 없으면 KeyError.
     """
@@ -398,8 +428,18 @@ def group_review(target_id: str, docs: list[dict], settings: CandidateSettings =
             pair = _pair(target_id, other, prep, settings)
             if pair:
                 pairs[frozenset((target_id, other))] = pair
+    # 제목이 해마다 바뀌어 제목 뼈대가 같은 판이 없는 문서는, 해가 다르고 표 머리가 많이 겹치는 짝을 판으로 본다.
+    # 제목 판이 있는 문서에서 이 규칙을 쓰면 같은 틀의 다른 종류 문서(채용 안내의 갈래 등)가 판으로 잡힌다
+    title_edition = any(p["signals"]["title"] and not p["same_post"] for p in pairs.values())
+    target_year = _year_of(prep[target_id])
+
+    def table_edition(pair: dict) -> bool:
+        other_year = _year_of(prep[pair["b"]])
+        return not title_edition and not pair["signals"]["title"] and _header_many(pair, settings) and \
+            target_year is not None and other_year is not None and other_year != target_year
+
     members = []
-    for pair in sorted(pairs.values(), key=lambda p: (-p["n_signals"], -p["strong"], p["b"])):
+    for pair in sorted(pairs.values(), key=lambda p: _member_order(p, prep)):
         if pair["same_post"]:
             continue
         other = prep[pair["b"]]["doc"]
@@ -409,7 +449,7 @@ def group_review(target_id: str, docs: list[dict], settings: CandidateSettings =
             "academic_year": other.get("academic_year"),
             "group_key": other.get("group_key"),
             "signals": pair["signals"],
-            "edition": pair["signals"]["title"],
+            "edition": pair["signals"]["title"] or table_edition(pair),
             "renamed": _is_renamed(pair, settings),
             "evidence": pair["evidence"],
         })

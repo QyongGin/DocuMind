@@ -209,3 +209,130 @@ def test_route_passes_post_key(index):
     catalog = [{**_catalog_entry(docs[key]), "post_key": "같은-글"} for key in ("1", "2")]
     body = TestClient(main.app).post("/review/group-candidates", json={"document_id": "2", "catalog": catalog}).json()
     assert body["members"] == []
+
+
+# ---- 제목이 해마다 바뀌는 판(#380) -------------------------------------------------------------------------
+HEADS = [
+    "|모집 단위|모집 인원|수업 연한|",
+    "|전형 유형|지원 자격|선발 방법|",
+    "|제출 서류|제출 기한|제출 방법|",
+    "|전형료 구분|금액|환불 기준|",
+    "|면접 고사장|집합 시각|준비물|",
+]
+
+
+def _tables(*heads: str) -> list[str]:
+    return [f"{head}\n|---|---|---|\n|가|나|다|" for head in heads]
+
+
+def _admission_docs() -> list[dict]:
+    """해마다 제목이 다른 모집 안내 두 판(표 다섯 가운데 넷이 겹침)과, 표 머리 하나만 겹치는 다른 종류 문서 셋."""
+    return [
+        _doc("11", "가나대학 전형료 환불 공고.hwp", posted_at="2026-03-02", year=2026, blocks=_blocks(*_tables(HEADS[3]))),
+        _doc("12", "가나대학 면접 고사장 안내.hwp", posted_at="2026-10-02", year=2026, blocks=_blocks(*_tables(HEADS[4]))),
+        _doc("13", "가나대학 편입학 서류 안내.pdf", posted_at="2026-11-02", year=2026, fmt="pdf",
+             blocks=_blocks(*_tables(HEADS[2]))),
+        _doc("19", "2026 가나대학 입학 전형 요강.pdf", posted_at="2025-09-01", year=2026, fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS[:4], "|장학 구분|대상|금액|", "|기숙사 구분|정원|비용|"))),
+        _doc("20", "2027학년도 가나대학 신입생 모집 안내(인쇄용).pdf", posted_at="2026-09-01", fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS))),
+    ]
+
+
+def test_renamed_edition_with_many_tables_comes_first_and_is_edition():
+    result = _review("20", _admission_docs())
+    first = result["members"][0]
+    assert first["document_id"] == "19"
+    assert first["edition"] is True and first["renamed"] is True and first["signals"]["title"] is False
+    # 비율은 표가 많은 쪽(19의 표 여섯) 기준이다
+    assert first["evidence"]["header"]["matched_tables"] == 4 and first["evidence"]["header"]["share"] == 0.67
+    others = {m["document_id"]: m for m in result["members"][1:]}
+    assert set(others) == {"11", "12", "13"}
+    assert not any(m["edition"] for m in others.values())
+
+
+def test_members_with_same_signals_are_ordered_by_tables_then_title_closeness():
+    docs = _admission_docs() + [
+        _doc("14", "2027학년도 가나대학 신입생 모집 안내 부록.pdf", posted_at="2026-09-03", year=2027, fmt="pdf",
+             blocks=_blocks(*_tables(HEADS[2]))),
+    ]
+    ids = [m["document_id"] for m in _review("20", docs)["members"]]
+    # 19는 표 넷, 나머지는 표 하나. 표 하나이고 게시판과 형식이 같은 13, 14 가운데 제목이 가까운 14가 먼저다
+    assert ids[0] == "19" and ids[1] == "14"
+
+
+def test_many_tables_is_not_edition_when_title_edition_exists():
+    # 같은 틀의 다른 종류 문서(교육중점과 산학중점 초빙)는 표가 다 겹쳐도, 제목 판(교육중점 2026)이 있으면 판이 아니다
+    heads = _tables(*HEADS)
+    docs = [
+        _doc("31", "2027학년도 가나대학 교육중점교원 초빙 안내.pdf", posted_at="2026-08-01", year=2027, blocks=_blocks(*heads)),
+        _doc("32", "2026학년도 가나대학 교육중점교원 초빙 안내.pdf", posted_at="2025-08-01", year=2026, blocks=_blocks(*heads)),
+        _doc("33", "2026학년도 가나대학 산학협력중점교원 초빙 안내.pdf", posted_at="2025-08-02", year=2026, blocks=_blocks(*heads)),
+    ]
+    members = {m["document_id"]: m for m in _review("31", docs)["members"]}
+    assert members["32"]["edition"] is True
+    assert members["33"]["edition"] is False and members["33"]["renamed"] is True
+
+
+@pytest.mark.parametrize("other_year", [2027, None])
+def test_many_tables_needs_a_different_known_year(other_year):
+    docs = _admission_docs()
+    docs[3] = {**docs[3], "academic_year": other_year, "title": "가나대학 입학 전형 요강.pdf", "posted_at": None}
+    first = _review("20", docs)["members"][0]
+    assert first["document_id"] == "19" and first["edition"] is False
+
+
+def test_pdf_table_block_gives_header_when_raw_block_has_none():
+    # 원문 블록은 표 줄에 구분 줄이 없어 머리를 못 읽고, PDF 표 블록(odl)의 칸 구분 줄을 머리로 쓴다
+    raw = {"text": "|모집 단위|모집 인원|수업 연한|\n|가|나|다|", "table_numbers": [1]}
+    odl = {"text": "모집 단위 | 모집 인원 | 수업 연한\n가 | 나 | 다", "table_numbers": [1], "odl": True}
+    note = {"text": "2031학년도 모집 안내를 다시 알립니다", "table_numbers": [], "odl": True}
+    docs = [
+        _doc("41", "가나대학 모집 단위 안내.pdf", posted_at="2026-01-02", fmt="pdf", blocks=[raw, odl, note]),
+        _doc("42", "가나대학 정원 안내.pdf", posted_at="2026-02-02", fmt="pdf", blocks=_blocks(*_tables(HEADS[0]))),
+    ]
+    result = _review("41", docs)
+    assert result["members"][0]["signals"]["header"] is True
+    # PDF 표 블록의 글은 본문으로 보지 않는다(원문 블록과 겹친다)
+    assert all(c["source"] != "본문 학년도" for c in result["years"])
+
+
+def test_route_reads_pdf_table_blocks_for_heads_only(index):
+    index.add("51", 0, "|모집 단위|모집 인원|수업 연한|\n|가|나|다|", [1], "가나대학 모집 단위 안내.pdf")
+    index.add_odl("51", 0, "모집 단위 | 모집 인원 | 수업 연한\n가 | 나 | 다", [1], 1, "가나대학 모집 단위 안내.pdf")
+    index.add("52", 0, _tables(HEADS[0])[0], [1], "가나대학 정원 안내.pdf")
+    catalog = [{"document_id": "51", "title": "가나대학 모집 단위 안내.pdf", "posted_at": "2026-01-02"},
+               {"document_id": "52", "title": "가나대학 정원 안내.pdf", "posted_at": "2026-02-02"}]
+    body = TestClient(main.app).post("/review/group-candidates", json={"document_id": "51", "catalog": catalog}).json()
+    assert body["members"][0]["signals"]["header"] is True
+    # 표 주석 검토 재료는 지금처럼 PDF 표 블록을 쓰지 않는다
+    assert main._review_source_blocks(["51"])["51"] == [
+        {"odl": False, "chunk_index": 0, "text": "|모집 단위|모집 인원|수업 연한|\n|가|나|다|", "table_numbers": [1],
+         "title": main._table_title({"document_id": "51", "source": "가나대학 모집 단위 안내.pdf", "chunk_index": 0}),
+         "source": "가나대학 모집 단위 안내.pdf"}]
+
+
+def test_more_matched_tables_come_before_higher_share():
+    extra = [f"|추가 항목{i}|기준{i}|비고{i}|" for i in "가나다라마바"]
+    docs = [
+        # 표 열 가운데 넷이 겹침(비율 0.4)
+        _doc("61", "가나대학 학사 운영 안내.pdf", posted_at="2025-03-01", year=2025, fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS[:4], *extra))),
+        # 표 셋이 모두 겹침(비율 0.6)
+        _doc("60", "가나대학 전형 일정표.pdf", posted_at="2025-04-01", year=2025, fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS[:3]))),
+        _doc("20", "2027학년도 가나대학 신입생 모집 안내(인쇄용).pdf", posted_at="2026-09-01", fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS))),
+    ]
+    ids = [m["document_id"] for m in _review("20", docs)["members"]]
+    assert ids == ["61", "60"]
+
+
+def test_raw_block_header_wins_over_pdf_table_block():
+    raw = {"text": _tables(HEADS[0])[0], "table_numbers": [1]}
+    odl = {"text": "장학 구분 | 대상 | 금액", "table_numbers": [1], "odl": True}
+    docs = [
+        _doc("71", "가나대학 모집 단위 안내.pdf", posted_at="2026-01-02", fmt="pdf", blocks=[odl, raw]),
+        _doc("72", "가나대학 정원 안내.pdf", posted_at="2026-02-02", fmt="pdf", blocks=_blocks(*_tables(HEADS[0]))),
+    ]
+    assert _review("71", docs)["members"][0]["signals"]["header"] is True
