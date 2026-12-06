@@ -142,6 +142,17 @@ test('초안 본문: 이름은 앞뒤 공백을 빼고 빈 이름은 묶음 없�
   assert.equal(none.decision, 'APPROVE')
 })
 
+test('초안 본문의 주석은 서버 칸만: 확인함 표(checkedTables)는 보내지 않는다', () => {
+  const draft = {
+    ...draftFromReview(reviewData),
+    notes: { afterReviewed: true, beforeReviewed: false, tables: { 1: { after: [1], before: [] } }, checkedTables: [1] },
+  }
+  assert.deepEqual(buildDraftBody(912, draft, 3, 'DRAFT').notes, {
+    afterReviewed: true, beforeReviewed: false, tables: { 1: { after: [1], before: [] } },
+  })
+  assert.equal(buildDraftBody(912, { ...draft, notes: null }, 3, 'DRAFT').notes, null)
+})
+
 test('초안 본문: 학년도가 없으면 대표 문서를 보내지 않는다', () => {
   const body = buildDraftBody(912, { ...draftFromReview(reviewData), academicYear: null, yearPrimary: true }, 3, 'DRAFT')
   assert.equal(body.yearPrimary, false)

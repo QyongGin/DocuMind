@@ -1,4 +1,5 @@
 // 검사 탭 계산(관리자 문서 등록 기능 명세 8절, 9-3-3절). 순수 함수라 node --test로 시험한다.
+import { tabReasonText } from '../tabReasons.js'
 
 export const CHECK_ITEMS = [
   { id: 'SAME_YEAR_MULTI', label: '같은 해 여러 문서' },
@@ -17,19 +18,12 @@ export const CHECK_SCOPES = [
   { id: 'ALL', label: '전체' },
 ]
 
-const TAB_REASONS = {
-  NO_YEAR: '학년도가 없어요',
-  NO_GROUP: '묶음이 없어요',
-  NO_OTHER_YEAR_DOC: '다른 해 문서가 없어요',
-  NO_MATCH: '다른 해에 짝 표가 없어요',
-  MULTI_MATCH_IN_YEAR: '한 해에 짝 표가 둘 이상이에요',
-}
-
 const INDEX_FIELDS = {
   GROUP_KEY: '묶음',
   ACADEMIC_YEAR: '학년도',
   SEARCH_EXCLUDED: '검색 제외',
   NOTES_REVIEWED: '주석 확인',
+  INDEX_MISSING: '색인에 없음',
 }
 
 export function checkLabel(itemId) {
@@ -52,6 +46,14 @@ export function buildCheckRequest({ scope, documentId, groupKey, items }) {
 }
 
 const docLabel = (id) => `문서 ${id}`
+
+// 결과 제목의 대상: backend target은 DOCUMENT면 문서 번호, GROUP이면 묶음 이름, ALL이면 null
+export function checkTargetText(result) {
+  if (!result) return ''
+  if (result.scope === 'ALL') return '전체'
+  if (result.scope === 'DOCUMENT') return result.target != null ? docLabel(result.target) : ''
+  return result.target ?? ''
+}
 const listText = (values) => (values?.length ? values.join(', ') : '없음')
 
 // 결과 한 줄을 사람이 읽는 글로(명세 8절 rows 모양)
@@ -64,7 +66,7 @@ export function checkRowText(itemId, row) {
         + (row.yearCandidates?.length ? `: 후보 ${row.yearCandidates.join(', ')}` : '')
     case 'TAB_TABLES':
       return `${docLabel(row.documentId)} 표 ${row.tableNumber} ${row.title ?? ''}`.trim()
-        + `: ${TAB_REASONS[row.reason] ?? row.reason ?? '탭이 안 떠요'}`
+        + `: ${row.reason ? tabReasonText(row.reason) : '탭이 안 떠요'}`
     case 'NOTES_MISSING':
       return `${docLabel(row.documentId)}: 못 찾은 줄 ${row.missing ?? 0}개`
     case 'NOTES_CHANGED':
@@ -72,6 +74,7 @@ export function checkRowText(itemId, row) {
     case 'WEAK_MEMBERS':
       return `${docLabel(row.documentId)}: 다른 문서와 덜 비슷해요`
     case 'INDEX_MISMATCH':
+      if (row.field === 'INDEX_MISSING') return `${docLabel(row.documentId)}: 색인에 이 문서가 없어요`
       return `${docLabel(row.documentId)} ${INDEX_FIELDS[row.field] ?? row.field}: DB ${row.db ?? '없음'}, 색인 ${listText(row.index)}`
     case 'DUPLICATE_CONTENT':
       return `내용 ${row.contentSha256}: 문서 ${listText(row.documentIds)}`
@@ -89,4 +92,12 @@ export function checkRowLinks(row) {
     groupKey: row.groupKey ?? null,
     syncDocumentId: row.fix === 'INDEX_SYNC' ? row.documentId : null,
   }
+}
+
+// 반영 뒤 알림에 붙일 한 줄. 볼 것이 있는 항목(WARN) 수를 센다
+export function checkSummaryText(result) {
+  if (!result) return ''
+  if (result.status === 'FAILED') return '검사하지 못했어요.'
+  const warn = (result.items ?? []).filter((item) => item.level === 'WARN').length
+  return warn > 0 ? `검사에서 볼 것 ${warn}가지가 있어요.` : '검사에서 볼 것이 없어요.'
 }

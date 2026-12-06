@@ -1,12 +1,14 @@
 // 묶음 관리 화면이 보일 글자와 셈(명세 9-4절, 9-3-4절). 그리기 컴포넌트와 데이터 컴포넌트가 함께 쓴다.
 
-// 미리 보기 경고 코드(명세 6-7절)마다 서버 문구가 없을 때 쓸 글
-function fallbackWarning(warning) {
+// 미리 보기 경고 코드(명세 6-7절)마다 서버 문구가 없을 때 쓸 글. YEAR_MISSING은 문서마다 하나(documentId)다
+function fallbackWarning(warning, documentNames) {
   switch (warning?.code) {
     case 'MULTI_MATCH_IN_YEAR':
       return `${warning.academicYear ?? '같은 '}학년도에 문서가 여럿이에요. 대표 문서를 고르세요.`
-    case 'YEAR_MISSING':
-      return `${warning.groupKey ?? '묶음'}에 학년도가 빈 문서가 있어요.`
+    case 'YEAR_MISSING': {
+      const name = warning.documentId != null ? documentNames?.[warning.documentId] ?? `문서 ${warning.documentId}` : null
+      return name ? `${name}에 학년도가 없어요.` : `${warning.groupKey ?? '묶음'}에 학년도가 빈 문서가 있어요.`
+    }
     case 'GROUP_EMPTIED':
       return `${warning.groupKey ?? '묶음'}에 문서가 하나만 남아요.`
     default:
@@ -14,12 +16,12 @@ function fallbackWarning(warning) {
   }
 }
 
-export function warningText(warning) {
-  return warning?.message || fallbackWarning(warning)
+export function warningText(warning, documentNames) {
+  return warning?.message || fallbackWarning(warning, documentNames)
 }
 
 // 미리 보기 시트의 큰 숫자와 빨간 글. 해 탭 증감 = 생기는 표 수 − 사라지는 표 수
-export function summarizePreview(preview) {
+export function summarizePreview(preview, documentNames) {
   const gainedCount = preview?.gained?.length ?? 0
   const lostCount = preview?.lost?.length ?? 0
   const net = gainedCount - lostCount
@@ -30,7 +32,7 @@ export function summarizePreview(preview) {
     net,
     netLabel: `해 탭 ${sign}${Math.abs(net)}`,
     lostLabel: lostCount > 0 ? `사라지는 표 ${lostCount}개` : null,
-    warnings: (preview?.warnings ?? []).map(warningText),
+    warnings: (preview?.warnings ?? []).map((warning) => warningText(warning, documentNames)),
   }
 }
 
@@ -90,15 +92,7 @@ export function yearRows(documents) {
   return rows
 }
 
-const TAB_REASONS = {
-  MULTI_MATCH_IN_YEAR: '같은 해 문서 여럿',
-  NO_MATCH: '짝 표 없음',
-  YEAR_MISSING: '학년도 빔',
-}
-
-export function tabReasonText(code) {
-  return TAB_REASONS[code] ?? code
-}
+export { tabReasonText } from '../tabReasons.js'
 
 const CHANGE_KINDS = {
   REVIEW: '검토 반영',
@@ -128,15 +122,19 @@ export function changeStatusLabel(status) {
   return CHANGE_STATUSES[status] ?? status
 }
 
-// 되돌리기 버튼 대신 보일 까닭. 되돌릴 수 있으면 null(명세 5-4절: 직전 상태만)
+// 되돌리기 버튼 대신 보일 까닭. 서버가 준 revertBlockedReason 코드(명세 5-4절)를 글로 바꾼다
+const REVERT_BLOCKED = {
+  KIND_NOT_REVERTIBLE: '되돌리지 않는 종류예요.',
+  APPLYING: '반영하고 있어요.',
+  ALREADY_REVERTED: '이미 되돌렸어요.',
+  FAILED: '실패해서 바뀐 것이 없어요.',
+  MISMATCH: '색인을 먼저 맞춰 주세요.',
+  NOT_LATEST: '더 최근 반영이 있어요.',
+}
+
 export function revertBlockReason(change) {
   if (change?.revertible) return null
-  if (change?.kind === 'IMPORT' || change?.kind === 'INDEX_SYNC') return '되돌리지 않는 종류예요.'
-  if (change?.status === 'REVERTED') return '이미 되돌렸어요.'
-  if (change?.status === 'APPLYING') return '반영하고 있어요.'
-  if (change?.status === 'FAILED') return '실패해서 바뀐 것이 없어요.'
-  if (change?.status === 'MISMATCH') return '색인을 먼저 맞춰 주세요.'
-  return '더 최근 반영이 있어요.'
+  return REVERT_BLOCKED[change?.revertBlockedReason] ?? '되돌릴 수 없어요.'
 }
 
 // 서버 오류 코드(명세 6-0절). 공통 요청 함수가 붙인 code를 먼저, 없으면 data.code
@@ -170,8 +168,7 @@ export function mismatchDocumentIds(detail) {
     .map((document) => document.documentId)
 }
 
-// 최근 반영 목록 응답(명세 15번)은 배열이거나 { changes } 쪽 모양일 수 있어 둘 다 읽는다
+// 최근 반영 목록 응답(명세 15번): { changes, total, page, size }
 export function changeList(data) {
-  if (Array.isArray(data)) return data
-  return data?.changes ?? data?.content ?? []
+  return Array.isArray(data?.changes) ? data.changes : []
 }

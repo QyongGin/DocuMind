@@ -58,6 +58,9 @@ const preview = {
   }],
 }
 
+// 검토 초안 판 번호(PUT이 하나씩 올린다)
+const draftVersions = new Map()
+
 function review(documentId) {
   const document = documents.find((item) => item.id === documentId) ?? documents[0]
   return {
@@ -69,7 +72,7 @@ function review(documentId) {
     current: { groupKey: document.groupKey, academicYear: document.academicYear, yearPrimary: document.yearPrimary,
       searchExcluded: document.searchExcluded, notesLedger: null },
     review: {
-      id: 77, state: 'OPEN', decision: null, method: 'RULE', draftVersion: 3,
+      id: 77, state: 'OPEN', decision: null, method: 'RULE', draftVersion: draftVersions.get(documentId) ?? 3,
       candidatesStatus: 'READY', candidatesError: null,
       candidates: {
         group: [{
@@ -171,7 +174,7 @@ const reviewPreview = {
     { documentId: 912, tableNumber: 1, title: '장학금 종류', years: [2026, 2025, 2024] },
     { documentId: 912, tableNumber: 2, title: '신청 기간', years: [2026, 2025] },
   ],
-  lost: [{ documentId: 530, tableNumber: 1, title: '교외 장학 목록', years: [2026] }],
+  lost: [{ documentId: 530, tableNumber: 1, title: '교외 장학 목록', years: [2026], reason: 'MULTI_MATCH_IN_YEAR' }],
 }
 
 // 반영과 검사는 처음 한 번 읽을 때 진행 중, 다음부터 끝남으로 준다(진행 화면을 보려고)
@@ -193,36 +196,56 @@ function applyReviewMock(documentId) {
   assertNotApplying([documentId])
   const entry = recordChange('REVIEW', [groupKey], [
     { documentId, field: 'GROUP_KEY', before: document?.groupKey ?? null, after: groupKey, indexStatus: 'DONE' },
-  ], { method: 'MIXED', preview: { gained: reviewPreview.gained.length, lost: reviewPreview.lost.length } })
+  ], { method: 'MIXED', preview: reviewPreview })
   return { changeId: entry.id, status: entry.status, method: entry.method, documents: [{ documentId, method: 'REINDEX' }] }
 }
 
+// 검사(명세 6-5절 17, 18번). 시작한 요청의 범위와 항목대로 결과를 준다. 처음 한 번은 진행 중
+const checkRuns = new Map()
+let nextCheckId = 44
+
+function startCheckMock(body) {
+  const checkId = nextCheckId++
+  checkRuns.set(checkId, body ?? { scope: 'GROUP', groupKey: '가나대학 학사일정', items: [] })
+  return { checkId, status: 'RUNNING' }
+}
+
+const CHECK_RESULTS = {
+  SAME_YEAR_MULTI: { level: 'WARN', count: 1, rows: [
+    { groupKey: '가나대학 학사일정', academicYear: 2026, documentIds: [620, 621], primaryDocumentId: null, tablesLosingTab: 2 },
+  ] },
+  YEAR_MISSING: { level: 'WARN', count: 1, rows: [{ documentId: 600, groupKey: '가나대학 학사일정', yearCandidates: [] }] },
+  TAB_TABLES: { level: 'WARN', count: 2, rows: [
+    { documentId: 620, tableNumber: 1, title: '학사일정', editions: 0, reason: 'MULTI_MATCH_IN_YEAR' },
+    { documentId: 600, tableNumber: 1, title: '주요 일정', editions: 0, reason: 'NO_YEAR' },
+  ], summary: { withTabs: 3, withoutTabs: 2 } },
+  NOTES_MISSING: { level: 'OK', count: 0, rows: [] },
+  NOTES_CHANGED: { level: 'WARN', count: 1, rows: [{ documentId: 620, tableNumber: 1, added: 1, removed: 0, changeId: 301 }] },
+  WEAK_MEMBERS: { level: 'OK', count: 0, rows: [] },
+  INDEX_MISMATCH: { level: 'WARN', count: 2, rows: [
+    { documentId: 621, field: 'GROUP_KEY', db: '가나대학 학사일정', index: ['가나대학 학사 일정'], fix: 'INDEX_SYNC' },
+    { documentId: 600, field: 'INDEX_MISSING', db: null, index: [], fix: 'INDEX_SYNC' },
+  ] },
+  DUPLICATE_CONTENT: { level: 'OK', count: 0, rows: [] },
+}
+
 function check(checkId) {
+  const request = checkRuns.get(checkId) ?? { scope: 'GROUP', groupKey: '가나대학 학사일정', items: [] }
+  const target = request.scope === 'GROUP' ? request.groupKey : request.scope === 'DOCUMENT' ? String(request.documentId) : null
+  const head = { checkId, scope: request.scope, target, startedAt: '2026-12-06T14:40:00' }
   if (firstRead(`check-${checkId}`)) {
-    return { checkId, scope: 'GROUP', target: '가나대학 학사일정', status: 'RUNNING', progress: { done: 1, total: 5 }, items: [] }
+    return { ...head, status: 'RUNNING', finishedAt: null, progress: { done: 1, total: 5 }, items: [] }
   }
+  const picked = request.items?.length ? request.items : Object.keys(CHECK_RESULTS)
   return {
-    checkId, scope: 'GROUP', target: '가나대학 학사일정', status: 'DONE',
-    startedAt: '2026-12-06T14:40:00', finishedAt: '2026-12-06T14:40:02',
-    items: [
-      { item: 'SAME_YEAR_MULTI', level: 'WARN', count: 1, rows: [
-        { groupKey: '가나대학 학사일정', academicYear: 2026, documentIds: [620, 621], primaryDocumentId: null, tablesLosingTab: 2 },
-      ] },
-      { item: 'YEAR_MISSING', level: 'OK', count: 0, rows: [] },
-      { item: 'TAB_TABLES', level: 'WARN', count: 2, rows: [
-        { documentId: 620, tableNumber: 1, title: '학사일정', editions: 0, reason: 'MULTI_MATCH_IN_YEAR' },
-        { documentId: 590, tableNumber: 2, title: '수강 신청', editions: 0, reason: 'NO_MATCH' },
-      ], summary: { withTabs: 3, withoutTabs: 2 } },
-      { item: 'NOTES_MISSING', level: 'OK', count: 0, rows: [] },
-      { item: 'NOTES_CHANGED', level: 'WARN', count: 1, rows: [
-        { documentId: 620, tableNumber: 1, added: 1, removed: 0, changeId: 301 },
-      ] },
-      { item: 'WEAK_MEMBERS', level: 'OK', count: 0, rows: [] },
-      { item: 'INDEX_MISMATCH', level: 'WARN', count: 1, rows: [
-        { documentId: 621, field: 'GROUP_KEY', db: '가나대학 학사일정', index: ['가나대학 학사 일정'], fix: 'INDEX_SYNC' },
-      ] },
-      { item: 'DUPLICATE_CONTENT', level: 'OK', count: 0, rows: [] },
-    ],
+    ...head, status: 'DONE', finishedAt: '2026-12-06T14:40:02', progress: null,
+    items: picked.map((item) => {
+      // 전체 범위의 약한 구성원은 세지 않는다(backend와 같은 문구)
+      if (item === 'WEAK_MEMBERS' && request.scope === 'ALL') {
+        return { item, level: 'SKIPPED', count: 0, rows: [], reason: '전체 범위에서는 약한 구성원을 세지 않아요. 묶음 범위로 검사해 주세요.' }
+      }
+      return { item, ...CHECK_RESULTS[item] }
+    }),
   }
 }
 
@@ -231,8 +254,11 @@ function change(changeId) {
   const isRevert = changeId === 305
   return {
     id: changeId, kind: isRevert ? 'REVERT' : 'REVIEW', status, method: 'MIXED', error: null,
+    revertsChangeId: isRevert ? 301 : null,
     createdAt: '2026-12-06T14:31:02', finishedAt: status === 'APPLIED' ? '2026-12-06T14:31:09' : null, createdBy: 'admin',
-    revertible: !isRevert, preview: { gained: 2, lost: 1 },
+    revertible: !isRevert && status === 'APPLIED',
+    revertBlockedReason: isRevert ? 'NOT_LATEST' : status === 'APPLYING' ? 'APPLYING' : null,
+    preview: reviewPreview,
     items: [{ documentId: 912, field: 'GROUP_KEY', before: null, after: '가나대학 장학금 안내', indexStatus: 'DONE' }],
     notesLedgerMissing: { 912: 0 },
   }
@@ -297,6 +323,15 @@ function multiYears(members) {
   return [...counts.entries()].filter(([, items]) => items.length > 1)
 }
 
+// 학년도마다 문서(학년도 큰 순, 빈 학년도 뺌)
+function multiYearsAll(members) {
+  const byYear = new Map()
+  members.filter((item) => item.academicYear != null).forEach((item) => {
+    byYear.set(item.academicYear, [...(byYear.get(item.academicYear) ?? []), item])
+  })
+  return [...byYear.entries()].sort(([a], [b]) => b - a)
+}
+
 function groupList(q) {
   return [...groupedDocuments().entries()]
     .filter(([groupKey]) => groupKey.includes(q))
@@ -329,6 +364,12 @@ function groupDetail(groupKey) {
       documentId: item.id, originalName: item.originalName, academicYear: item.academicYear,
       yearPrimary: item.yearPrimary, reviewStatus: item.reviewStatus, searchExcluded: item.searchExcluded,
       postedAt: item.createdAt.slice(0, 10), tableCount: TABLES_PER_DOCUMENT, lastChangeStatus: item.lastChangeStatus,
+    })),
+    years: multiYearsAll(members).map(([academicYear, items]) => ({
+      academicYear,
+      documentIds: items.map((item) => item.id),
+      primaryDocumentId: items.find((item) => item.yearPrimary)?.id ?? null,
+      multi: items.length > 1,
     })),
     tabs: {
       tablesWithTabs: count((item) => tabbed.has(item.id)),
@@ -425,27 +466,45 @@ function groupPreview(change) {
   const beforeTables = tabTables(documents, allKeys)
   const afterTables = tabTables(after, allKeys)
   const afterGroups = groupedDocuments(after)
+  const beforeGroups = groupedDocuments()
   const warnings = []
   allKeys.forEach((groupKey) => {
     const members = afterGroups.get(groupKey) ?? []
     multiYears(members).filter(([, items]) => !items.some((item) => item.yearPrimary)).forEach(([academicYear, items]) => {
       warnings.push({
         code: 'MULTI_MATCH_IN_YEAR', groupKey, academicYear,
-        message: `${academicYear}학년도에 문서가 ${items.length}개라 표 ${items.length * TABLES_PER_DOCUMENT}개가 탭에서 빠져요. 대표 문서를 고르세요.`,
+        message: `${academicYear}학년도에 문서가 둘 이상이라 표 ${items.length * TABLES_PER_DOCUMENT}개가 탭에서 빠져요. 대표 문서를 고르세요.`,
       })
     })
-    if (members.some((item) => item.academicYear == null)) warnings.push({ code: 'YEAR_MISSING', groupKey, academicYear: null })
-    if (members.length === 1) warnings.push({ code: 'GROUP_EMPTIED', groupKey, academicYear: null })
+    members.filter((item) => item.academicYear == null).forEach((item) => {
+      warnings.push({
+        code: 'YEAR_MISSING', groupKey, documentId: item.id,
+        message: `${item.originalName}에 학년도가 없어 해 탭에 들지 않아요.`,
+      })
+    })
+    if ((beforeGroups.get(groupKey)?.length ?? 0) >= 2 && members.length === 1) {
+      warnings.push({ code: 'GROUP_EMPTIED', groupKey, message: '이 묶음에 문서가 하나만 남아 해 탭이 뜨지 않아요.' })
+    }
   })
+  // 사라지는 표의 까닭(판 찾기 이름): 반영 뒤 그 문서의 상태로 정한다
+  const lostReason = (documentId) => {
+    const item = after.find((document) => document.id === documentId)
+    if (!item?.groupKey) return 'NO_GROUP'
+    if (item.academicYear == null) return 'YEAR_MISSING'
+    const sameYear = (afterGroups.get(item.groupKey) ?? []).filter((other) => other.academicYear === item.academicYear)
+    if (sameYear.length > 1 && !sameYear.some((other) => other.yearPrimary)) return 'MULTI_MATCH_IN_YEAR'
+    return 'NO_OTHER_YEAR'
+  }
   return {
     tablesBefore: beforeTables.size,
     tablesAfter: afterTables.size,
     gained: [...afterTables].filter(([key]) => !beforeTables.has(key)).map(([, table]) => table),
-    lost: [...beforeTables].filter(([key]) => !afterTables.has(key)).map(([, table]) => table),
+    lost: [...beforeTables].filter(([key]) => !afterTables.has(key))
+      .map(([, table]) => ({ ...table, reason: lostReason(table.documentId) })),
     unchanged: [...afterTables.keys()].filter((key) => beforeTables.has(key)).length,
     groups: allKeys.map((groupKey) => ({
       groupKey,
-      documentsBefore: groupedDocuments().get(groupKey)?.length ?? 0,
+      documentsBefore: beforeGroups.get(groupKey)?.length ?? 0,
       documentsAfter: afterGroups.get(groupKey)?.length ?? 0,
     })),
     warnings,
@@ -453,7 +512,7 @@ function groupPreview(change) {
 }
 
 const changeLog = [
-  { id: 290, kind: 'IMPORT', status: 'APPLIED', method: 'NONE', groupKeys: ['가나대학 학사일정'], createdAt: '2026-12-05T10:00:00', items: [] },
+  { id: 290, kind: 'IMPORT', status: 'APPLIED', method: 'DB_ONLY', groupKeys: ['가나대학 학사일정'], createdAt: '2026-12-05T10:00:00', items: [] },
   { id: 298, kind: 'MOVE', status: 'MISMATCH', method: 'METADATA', groupKeys: ['가나대학 학사일정'], createdAt: '2026-12-06T11:12:40',
     items: [{ documentId: 621, field: 'GROUP_KEY', before: '가나대학 학사 일정', after: '가나대학 학사일정', indexStatus: 'FAILED' }] },
   { id: 301, kind: 'REVIEW', status: 'APPLIED', method: 'MIXED', groupKeys: ['가나대학 장학금 안내'], createdAt: '2026-12-06T14:31:02',
@@ -461,18 +520,30 @@ const changeLog = [
 ]
 let nextChangeId = 310
 
-function isRevertible(entry) {
-  if (entry.status !== 'APPLIED' || entry.kind === 'IMPORT' || entry.kind === 'INDEX_SYNC') return false
+// 되돌릴 수 없는 까닭 코드(backend revertBlockedReason). 되돌릴 수 있으면 null
+function revertBlockedReason(entry) {
+  if (entry.kind === 'IMPORT' || entry.kind === 'INDEX_SYNC') return 'KIND_NOT_REVERTIBLE'
+  if (entry.status === 'APPLYING') return 'APPLYING'
+  if (entry.status === 'REVERTED') return 'ALREADY_REVERTED'
+  if (entry.status === 'FAILED') return 'FAILED'
+  if (entry.status === 'MISMATCH') return 'MISMATCH'
   const ids = new Set(entry.items.map((item) => item.documentId))
-  return !changeLog.some((other) => other.id > entry.id && other.status === 'APPLIED'
+  const later = changeLog.some((other) => other.id > entry.id && other.status === 'APPLIED' && other.kind !== 'INDEX_SYNC'
     && other.items.some((item) => ids.has(item.documentId)))
+  return later ? 'NOT_LATEST' : null
+}
+
+function isRevertible(entry) {
+  return revertBlockedReason(entry) == null
 }
 
 function changeView(entry, { withItems = true } = {}) {
   const { groupKeys: _groupKeys, items, pollsLeft: _pollsLeft, ...rest } = entry
   const view = {
     ...rest, error: entry.error ?? null, finishedAt: entry.status === 'APPLYING' ? null : entry.createdAt,
-    createdBy: 'admin', revertible: isRevertible(entry), preview: entry.preview ?? { gained: 0, lost: 0 },
+    revertsChangeId: entry.revertsChangeId ?? null, createdBy: 'admin', revertible: isRevertible(entry),
+    revertBlockedReason: revertBlockedReason(entry), preview: entry.preview ?? null,
+    notesLedgerMissing: entry.notesLedgerMissing ?? {},
   }
   return withItems ? { ...view, items } : view
 }
@@ -504,7 +575,7 @@ function applyGroupChangeMock(change) {
   const items = applyGroupMutation(documents, change)
   const entry = recordChange(change.type, [...new Set([...keys, ...touchedGroupKeys(documents, change)])], items, {
     method: change.type === 'PRIMARY' ? 'DB_ONLY' : 'METADATA',
-    preview: { gained: preview.gained.length, lost: preview.lost.length },
+    preview,
   })
   return { changeId: entry.id, status: entry.status, method: entry.method }
 }
@@ -512,10 +583,11 @@ function applyGroupChangeMock(change) {
 function revertChangeMock(changeId) {
   const entry = changeLog.find((item) => item.id === changeId)
   if (!entry) throw mockError(404, 'CHANGE_NOT_FOUND', '반영 기록을 찾을 수 없어요.')
-  if (entry.kind === 'IMPORT' || entry.kind === 'INDEX_SYNC') {
+  const blocked = revertBlockedReason(entry)
+  if (blocked && blocked !== 'NOT_LATEST') {
     throw mockError(409, 'CHANGE_NOT_REVERTIBLE', '되돌릴 수 없는 기록이에요.')
   }
-  if (!isRevertible(entry)) {
+  if (blocked === 'NOT_LATEST') {
     const blocking = changeLog.filter((other) => other.id > entry.id && other.status === 'APPLIED').at(-1)
     throw mockError(409, 'CHANGE_NOT_LATEST', '더 최근 반영이 있어 되돌릴 수 없어요.', { blockingChangeId: blocking?.id ?? null })
   }
@@ -535,10 +607,10 @@ function syncIndexMock(documentIds) {
   assertNotApplying(documentIds)
   const items = documentIds.map((documentId) => ({ documentId, field: 'INDEX', before: null, after: null, indexStatus: 'DONE' }))
   const groupKeys = [...new Set(documentIds.map((id) => documents.find((item) => item.id === id)?.groupKey).filter(Boolean))]
-  const entry = recordChange('INDEX_SYNC', groupKeys, items)
+  const entry = recordChange('INDEX_SYNC', groupKeys, items, { method: 'REINDEX' })
   changeLog.filter((other) => other.status === 'MISMATCH' && other.items.some((item) => documentIds.includes(item.documentId)))
     .forEach((other) => { other.status = 'APPLIED' })
-  return { changeId: entry.id, status: entry.status }
+  return { changeId: entry.id, status: entry.status, method: entry.method }
 }
 
 function readChange(changeId) {
@@ -554,13 +626,18 @@ function readChange(changeId) {
 function listChangesMock(query) {
   const groupKey = query.get('groupKey')
   const documentId = Number(query.get('documentId'))
+  const page = Number(query.get('page')) || 0
   const size = Number(query.get('size')) || 20
-  return changeLog
+  const found = changeLog
     .filter((entry) => (!groupKey || entry.groupKeys.includes(groupKey))
       && (!documentId || entry.items.some((item) => item.documentId === documentId)))
     .sort((a, b) => b.id - a.id)
-    .slice(0, size)
-    .map((entry) => changeView(entry, { withItems: false }))
+  return {
+    changes: found.slice(page * size, (page + 1) * size).map((entry) => changeView(entry, { withItems: false })),
+    total: found.length,
+    page,
+    size,
+  }
 }
 
 let nextDocumentId = 1000
@@ -604,7 +681,9 @@ const ROUTES = [
   ['PUT', /^\/admin\/documents\/(\d+)\/review$/, (match, body) => {
     // 913은 다른 사람이 먼저 고친 경우(409)를 보이려고 둔다
     if (Number(match[1]) === 913) throw staleDraft()
-    return { ...review(Number(match[1])).review, draftVersion: (body?.draftVersion ?? 0) + 1 }
+    // 응답은 GET과 같은 검토 화면 전체(backend B3 결과 1번)
+    draftVersions.set(Number(match[1]), (body?.draftVersion ?? 0) + 1)
+    return review(Number(match[1]))
   }],
   ['POST', /^\/admin\/documents\/(\d+)\/review\/preview$/, () => reviewPreview],
   ['POST', /^\/admin\/documents\/(\d+)\/review\/apply$/, (match) => applyReviewMock(Number(match[1]))],
@@ -627,7 +706,7 @@ const ROUTES = [
   ['GET', /^\/admin\/changes\/(\d+)$/, (match) => readChange(Number(match[1]))],
   ['GET', /^\/admin\/changes$/, (_, __, query) => listChangesMock(query)],
   ['POST', /^\/admin\/changes\/(\d+)\/revert$/, (match) => revertChangeMock(Number(match[1]))],
-  ['POST', /^\/admin\/checks$/, () => ({ checkId: 44, status: 'RUNNING' })],
+  ['POST', /^\/admin\/checks$/, (_, body) => startCheckMock(body)],
   ['GET', /^\/admin\/checks\/(\d+)$/, (match) => check(Number(match[1]))],
   ['POST', /^\/admin\/index-sync$/, (_, body) => syncIndexMock(body?.documentIds ?? [])],
 ]

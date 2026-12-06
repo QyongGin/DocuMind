@@ -81,7 +81,7 @@ export function PreviewSheet({
   onClose,
   inline = false,
 }) {
-  const summary = summarizePreview(preview)
+  const summary = summarizePreview(preview, documentNames)
   const busy = status === 'loading' || status === 'applying'
   const canApply = status === 'ready' || status === 'failed'
   const showResult = preview != null && (canApply || status === 'applying')
