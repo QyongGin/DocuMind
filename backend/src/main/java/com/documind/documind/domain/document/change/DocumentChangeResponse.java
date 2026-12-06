@@ -16,6 +16,7 @@ import java.util.Map;
  * @param createdAt          시작 시각
  * @param finishedAt         끝난 시각. 진행 중이면 null
  * @param createdBy          요청한 관리자 아이디
+ * @param revertible         지금 되돌릴 수 있는지(반영됨이고, 대장 넣기와 색인 맞추기가 아니고, 뒤에 같은 문서를 건드린 반영이 없음)
  * @param preview            반영 때 센 미리 보기. 없으면 null
  * @param items              문서별 전후 값
  * @param notesLedgerMissing 다시 색인한 문서마다 원문에서 찾지 못한 대장 줄 수(문서 번호 글자 → 수)
@@ -30,6 +31,7 @@ public record DocumentChangeResponse(
         LocalDateTime createdAt,
         LocalDateTime finishedAt,
         String createdBy,
+        boolean revertible,
         Map<String, Object> preview,
         List<Item> items,
         Map<String, Integer> notesLedgerMissing
@@ -41,15 +43,17 @@ public record DocumentChangeResponse(
      * @param change             반영
      * @param items              그 반영의 항목
      * @param createdBy          요청한 관리자 아이디
+     * @param revertible         지금 되돌릴 수 있는지
      * @param preview            미리 보기. 없으면 null
      * @param notesLedgerMissing 못 넣은 대장 줄 수
      * @return 응답
      */
     public static DocumentChangeResponse of(DocumentChange change, List<DocumentChangeItem> items, String createdBy,
-                                            Map<String, Object> preview, Map<String, Integer> notesLedgerMissing) {
+                                            boolean revertible, Map<String, Object> preview,
+                                            Map<String, Integer> notesLedgerMissing) {
         return new DocumentChangeResponse(change.getId(), change.getKind(), change.getStatus(), change.getMethod(),
                 change.getError(), change.getRevertsChangeId(), change.getCreatedAt(), change.getFinishedAt(),
-                createdBy, preview, items.stream().map(Item::of).toList(), notesLedgerMissing);
+                createdBy, revertible, preview, items.stream().map(Item::of).toList(), notesLedgerMissing);
     }
 
     /**
