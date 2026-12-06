@@ -27,12 +27,13 @@ public record DocumentChangeListResponse(List<Entry> changes, long total, int pa
      * @param finishedAt         끝난 시각. 진행 중이면 null
      * @param createdBy          요청한 관리자 아이디
      * @param revertible         지금 되돌릴 수 있는지
+     * @param revertBlockedReason 되돌릴 수 없는 까닭 코드. 되돌릴 수 있으면 null
      * @param preview            반영 때 센 미리 보기. 없으면 null
      * @param notesLedgerMissing 다시 색인한 문서마다 원문에서 찾지 못한 대장 줄 수
      */
     public record Entry(Long id, DocumentChange.Kind kind, DocumentChange.Status status, DocumentChange.Method method,
                         String error, Long revertsChangeId, LocalDateTime createdAt, LocalDateTime finishedAt,
-                        String createdBy, boolean revertible, Map<String, Object> preview,
+                        String createdBy, boolean revertible, String revertBlockedReason, Map<String, Object> preview,
                         Map<String, Integer> notesLedgerMissing) {
 
         /**
@@ -44,7 +45,7 @@ public record DocumentChangeListResponse(List<Entry> changes, long total, int pa
         public static Entry of(DocumentChangeResponse response) {
             return new Entry(response.id(), response.kind(), response.status(), response.method(), response.error(),
                     response.revertsChangeId(), response.createdAt(), response.finishedAt(), response.createdBy(),
-                    response.revertible(), response.preview(), response.notesLedgerMissing());
+                    response.revertible(), response.revertBlockedReason(), response.preview(), response.notesLedgerMissing());
         }
     }
 }

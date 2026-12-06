@@ -1,6 +1,7 @@
 package com.documind.documind.domain.document.review;
 
 import com.documind.documind.domain.auth.UserRepository;
+import com.documind.documind.domain.document.change.ChangePreview;
 import com.documind.documind.domain.document.change.ChangeResult;
 import com.documind.documind.domain.document.change.DocumentChange;
 import com.documind.documind.global.common.ApiResponse;
@@ -75,6 +76,17 @@ public class DocumentReviewController {
                                                                     @Valid @RequestBody ReviewDraftRequest request,
                                                                     @AuthenticationPrincipal String username) {
         return ResponseEntity.ok(ApiResponse.success(reviewService.save(id, request, userId(username))));
+    }
+
+    /**
+     * POST /api/admin/documents/{id}/review/preview — 지금 초안을 반영하면 해 탭이 어떻게 되나(7번). DB를 바꾸지 않는다.
+     *
+     * @param id 문서 번호
+     * @return 미리 보기(6-7절 모양)
+     */
+    @PostMapping("/preview")
+    public ResponseEntity<ApiResponse<ChangePreview>> preview(@PathVariable Long id) {
+        return ResponseEntity.ok(ApiResponse.success(reviewService.preview(id)));
     }
 
     /**

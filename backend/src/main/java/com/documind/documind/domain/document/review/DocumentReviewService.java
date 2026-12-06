@@ -3,6 +3,8 @@ package com.documind.documind.domain.document.review;
 import com.documind.documind.domain.document.Document;
 import com.documind.documind.domain.document.DocumentReviewStatus;
 import com.documind.documind.domain.document.change.ChangeCommand;
+import com.documind.documind.domain.document.change.ChangePreview;
+import com.documind.documind.domain.document.change.ChangePreviewService;
 import com.documind.documind.domain.document.change.ChangeResult;
 import com.documind.documind.domain.document.change.ChangeTarget;
 import com.documind.documind.domain.document.change.DocumentChange;
@@ -72,6 +74,7 @@ public class DocumentReviewService {
     private final NotesInheritance inheritance;
     private final ReviewCandidateService candidateService;
     private final DocumentChangeService changeService;
+    private final ChangePreviewService previewService;
     private final OriginalFiles originalFiles;
     private final TransactionTemplate transactionTemplate;
 
@@ -134,7 +137,27 @@ public class DocumentReviewService {
      */
     public ChangeResult apply(Long documentId, Long userId) {
         ChangeCommand command = transactionTemplate.execute(status -> command(documentId, userId));
-        return changeService.apply(command);
+        ChangePreview preview = previewService.preview(command.targets());
+        return changeService.apply(command.withPreview(preview.toJson()));
+    }
+
+    /**
+     * 지금 초안을 반영하면 해 탭이 어떻게 되는지 센다(7번). 결정 전에도 된다. DB는 바꾸지 않는다.
+     *
+     * @param documentId 문서 번호
+     * @return 미리 보기(6-7절 모양)
+     * @throws CustomException 문서가 없으면 DOCUMENT_NOT_FOUND, 열린 검토나 초안이 없으면 REVIEW_NOT_FOUND
+     */
+    public ChangePreview preview(Long documentId) {
+        List<ChangeTarget> targets = transactionTemplate.execute(status -> {
+            documentRepository.findActive(documentId)
+                    .orElseThrow(() -> new CustomException(ErrorCode.DOCUMENT_NOT_FOUND));
+            DocumentReview review = reviewRepository.findByDocumentIdAndState(documentId, DocumentReview.State.OPEN)
+                    .filter(found -> found.getDraftJson() != null)
+                    .orElseThrow(() -> new CustomException(ErrorCode.REVIEW_NOT_FOUND));
+            return targets(documentId, ReviewDraft.read(review.getDraftJson()));
+        });
+        return previewService.preview(targets);
     }
 
     /**
@@ -261,12 +284,20 @@ public class DocumentReviewService {
     // ---- 반영
 
     private ChangeCommand command(Long documentId, Long userId) {
-        Document document = documentRepository.findActive(documentId)
+        documentRepository.findActive(documentId)
                 .orElseThrow(() -> new CustomException(ErrorCode.DOCUMENT_NOT_FOUND));
         DocumentReview review = reviewRepository.findByDocumentIdAndState(documentId, DocumentReview.State.OPEN)
                 .filter(found -> found.getDecision() == DocumentReview.Decision.APPROVE)
                 .orElseThrow(() -> new CustomException(ErrorCode.REVIEW_NOT_DECIDED));
-        ReviewDraft draft = ReviewDraft.read(review.getDraftJson());
+        List<ChangeTarget> targets = targets(documentId, ReviewDraft.read(review.getDraftJson()));
+        log.info("검토 반영 요청. documentId={} reviewId={} targets={}", documentId, review.getId(),
+                targets.stream().map(ChangeTarget::documentId).toList());
+        return ChangeCommand.of(DocumentChange.Kind.REVIEW, review.getDraftJson(), userId, targets)
+                .withReview(review.getId());
+    }
+
+    // 초안을 문서마다 목표 값으로: 이 문서(승인), 같은 묶음으로 옮길 문서, 끌 같은 해의 다른 대표. 반영과 미리 보기가 함께 쓴다
+    private List<ChangeTarget> targets(Long documentId, ReviewDraft draft) {
         boolean primary = Boolean.TRUE.equals(draft.yearPrimary());
 
         Map<Long, ChangeTarget> targets = new LinkedHashMap<>();
@@ -287,9 +318,7 @@ public class DocumentReviewService {
                     .forEach(id -> targets.merge(id, ChangeTarget.of(id).yearPrimary(false),
                             (kept, added) -> kept.yearPrimary(false)));
         }
-        log.info("검토 반영 요청. documentId={} reviewId={} targets={}", documentId, review.getId(), targets.keySet());
-        return ChangeCommand.of(DocumentChange.Kind.REVIEW, review.getDraftJson(), userId,
-                List.copyOf(targets.values())).withReview(review.getId());
+        return List.copyOf(targets.values());
     }
 
     // ---- 화면 만들기
