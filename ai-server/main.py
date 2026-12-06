@@ -69,6 +69,8 @@ from table_blocks import (
     table_numbers_within,
 )
 from table_cards import card_text
+from table_context import table_contexts
+from review_candidates import group_review
 from notes_ledger import (
     NOTES_REVIEWED_METADATA_KEY,
     TABLE_NOTES_METADATA_KEY,
@@ -3212,6 +3214,23 @@ class TableCardRebuildRequest(BaseModel):
     document_ids: list[int] | None = None
 
 
+class ReviewCatalogEntry(BaseModel):
+    """묶음 후보를 셀 문서 하나(backend 문서 목록의 한 행). 표 머리와 본문 줄은 AI 서버가 색인에서 읽는다."""
+    document_id: int | str
+    title: str | None = None
+    parent_title: str | None = None
+    board: str | None = None
+    posted_at: str | None = None
+    academic_year: int | None = None
+    group_key: str | None = None
+
+
+class GroupCandidatesRequest(BaseModel):
+    """관리자 문서 검토(#343): 대상 문서 하나의 묶음 후보와 학년도 후보를 문서 목록 안에서 찾는다."""
+    document_id: int | str
+    catalog: list[ReviewCatalogEntry]
+
+
 class RagTraceRequest(BaseModel):
     """RAG 검색 파이프라인을 답변 생성 없이 추적하기 위한 디버그 요청이다."""
     question: str
@@ -5165,6 +5184,61 @@ def _lookup_table(document_id: int, table_number: int) -> dict:
         "lines": table.full,
         "notes": table.notes,
     })
+
+
+def _review_source_blocks(document_ids: list[str]) -> dict[str, list[dict]]:
+    """문서마다 source_blocks의 원문 청크 블록(검색 제외 문서 포함). 표 원문 블록(OpenDataLoader)은 뺀다.
+
+    블록: {chunk_index, text, table_numbers, title, source}. 읽지 못하면 예외를 그대로 낸다.
+    """
+    if not document_ids:
+        return {}
+    where = {"document_id": document_ids[0]} if len(document_ids) == 1 else {"document_id": {"$in": document_ids}}
+    entries = _get_collection_entries_paged(source_block_collection, where=where, include=["documents", "metadatas"])
+    blocks: dict[str, list[dict]] = {document_id: [] for document_id in document_ids}
+    for text, meta in zip(entries["documents"], entries["metadatas"]):
+        meta = meta or {}
+        parent_index = _metadata_int(meta.get("source_parent_chunk_index"))
+        chunk_index = _metadata_int(meta.get("chunk_index"))
+        if chunk_index is None or (parent_index is not None and parent_index >= OPENDATALOADER_JSON_PARENT_CHUNK_INDEX_OFFSET):
+            continue
+        blocks.setdefault(str(meta.get("document_id")), []).append({
+            "chunk_index": chunk_index,
+            "text": str(text or ""),
+            "table_numbers": list(_table_numbers_from_metadata(meta)),
+            "title": _table_title(meta),
+            "source": str(meta.get("source") or ""),
+        })
+    for document_blocks in blocks.values():
+        document_blocks.sort(key=lambda block: block["chunk_index"])
+    return blocks
+
+
+def _review_group_candidates(request: GroupCandidatesRequest) -> dict:
+    """문서 목록에 색인의 원문 블록과 파일 형식을 붙여 묶음 후보를 센다. 대상이 목록에 없으면 KeyError."""
+    catalog = {str(entry.document_id): entry.model_dump() for entry in request.catalog}
+    target = str(request.document_id)
+    if target not in catalog:
+        raise KeyError(target)
+    blocks = _review_source_blocks(list(catalog))
+    docs = []
+    for document_id, entry in catalog.items():
+        document_blocks = blocks.get(document_id) or []
+        source = document_blocks[0]["source"] if document_blocks else ""
+        docs.append({**entry, "document_id": document_id, "blocks": document_blocks,
+                     "format": _document_format_from_filename(source) if source else None})
+    return group_review(target, docs)
+
+
+def _document_table_context(document_id: int) -> list[dict]:
+    """표 번호마다 표 주석 검토 재료. 짝 표를 찾는 머리글(header)은 표 목록 조회(/tables)와 같은 값이다."""
+    document_key = str(document_id)
+    items = table_contexts(_review_source_blocks([document_key]).get(document_key, []))
+    if items:
+        headers = {number: table.header for number, table, _, _ in _assemble_document_tables(document_key)}
+        for item in items:
+            item["header"] = headers.get(item["table_number"], item["head_rows"][:2])
+    return items
 
 
 def _table_card_id(document_id: object, table_number: int) -> str:
@@ -8094,6 +8168,34 @@ async def get_document_table(document_id: int, table_number: int):
     표가 없거나 조각을 읽지 못하면 오류 대신 table이 null이고 reason에 이유를 담는다.
     """
     return await asyncio.to_thread(_lookup_table, document_id, table_number)
+
+
+@app.post("/review/group-candidates")
+async def review_group_candidates(request: GroupCandidatesRequest):
+    """
+    관리자 문서 검토(#343): 대상 문서의 묶음 후보(문서마다 신호와 근거 줄), 학년도 후보(해, 근거 종류, 근거 줄), 약한 구성원.
+    제목과 게시판은 요청의 문서 목록에서, 표 머리와 본문 줄은 색인의 원문 블록에서 읽는다. 규칙만 쓴다(모델을 부르지 않는다).
+    """
+    try:
+        return await asyncio.to_thread(_review_group_candidates, request)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=f"문서 목록에 대상 문서가 없습니다: {error.args[0]}") from error
+    except Exception as error:
+        logger.exception("[review_group_candidates] document_id=%s", request.document_id)
+        raise HTTPException(status_code=503, detail="색인의 원문 블록을 읽지 못했습니다.") from error
+
+
+@app.get("/documents/{document_id}/table-context")
+async def get_document_table_context(document_id: int):
+    """
+    관리자 표 주석 검토(#343): 표 번호마다 표 머리와 앞쪽 행, 표 앞 줄과 뒤 줄(줄 번호, 글자, 공백 지운 글자, 주석 후보와 출처),
+    같은 문서 다른 표에 되풀이되는 줄 수. 검색 제외 문서도 된다. 표가 없으면 빈 목록, 조각을 읽지 못하면 503이다.
+    """
+    try:
+        return await asyncio.to_thread(_document_table_context, document_id)
+    except Exception as error:
+        logger.exception("[table_context] document_id=%s", document_id)
+        raise HTTPException(status_code=503, detail="표 조각을 읽지 못했습니다.") from error
 
 
 @app.post("/table-cards/rebuild")
