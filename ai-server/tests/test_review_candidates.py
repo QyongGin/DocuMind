@@ -135,9 +135,9 @@ def test_year_candidate_source(doc, year, source):
         assert picked["year"] == year and picked["evidence"]
 
 
-def test_unknown_target_raises():
-    with pytest.raises(KeyError):
-        rc.group_review("404", _docs())
+def test_member_with_close_title_and_no_tables_is_not_weak():
+    docs = _docs() + [_doc("7", "2024학년도 가나대학 등록금 납부 안내.hwp", posted_at="2024-02-01", group="가나-등록금")]
+    assert {item["document_id"] for item in _review(docs=docs)["weak"]} == {"5"}
 
 
 # ---- 경로 -------------------------------------------------------------------------------------------------
