@@ -2,6 +2,7 @@ package com.documind.documind.domain.chat;
 
 import com.documind.documind.domain.document.Document;
 import com.documind.documind.domain.document.DocumentRepository;
+import com.documind.documind.domain.document.EditionFinder;
 import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
@@ -14,7 +15,6 @@ import org.springframework.stereotype.Component;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -238,32 +238,17 @@ public class AnswerTableLoader {
             return editions;
         }
 
+        // 판 찾기 규칙은 EditionFinder 하나에 둔다(반영 미리 보기와 검사가 같은 규칙을 쓴다)
         private List<TableEdition> findEditions(TableRef ref) {
             Document document = document(ref.documentId()).orElse(null);
             if (document == null || document.getGroupKey() == null || document.getAcademicYear() == null) {
                 return List.of();
             }
-            List<Document> others = documentRepository
-                    .findAllByGroupKeyAndIsActiveTrueAndAcademicYearNotNullOrderByAcademicYearDescIdAsc(document.getGroupKey())
-                    .stream().filter(other -> !other.getAcademicYear().equals(document.getAcademicYear())).toList();
-            if (others.isEmpty()) {
-                return List.of();
-            }
-            List<FastApiDocumentTablesResponse.Summary> mine = tablesOf(document.getId());
-            Map<Integer, List<TableEdition>> byYear = new HashMap<>();
-            byYear.put(document.getAcademicYear(),
-                    List.of(new TableEdition(document.getAcademicYear(), ref.documentId(), ref.tableNumber())));
-            for (Document other : others) {
-                documents.put(other.getId(), Optional.of(other));
-                TableMatcher.match(mine, ref.tableNumber(), tablesOf(other.getId()))
-                        .ifPresent(number -> byYear.computeIfAbsent(other.getAcademicYear(), year -> new ArrayList<>())
-                                .add(new TableEdition(other.getAcademicYear(), other.getId(), number)));
-            }
-            // 한 해에 짝이 둘 이상이면 어느 것인지 정하지 못하므로 그 해를 뺀다
-            List<TableEdition> editions = byYear.values().stream().filter(found -> found.size() == 1)
-                    .map(found -> found.get(0))
-                    .sorted(Comparator.comparingInt(TableEdition::academicYear).reversed()).toList();
-            return editions.size() < 2 ? List.of() : editions;
+            List<Document> group = documentRepository
+                    .findAllByGroupKeyAndIsActiveTrueAndAcademicYearNotNullOrderByAcademicYearDescIdAsc(document.getGroupKey());
+            group.forEach(other -> documents.putIfAbsent(other.getId(), Optional.of(other)));
+            return EditionFinder.find(EditionFinder.Candidate.of(document), ref.tableNumber(),
+                    group.stream().map(EditionFinder.Candidate::of).toList(), this::tablesOf).editions();
         }
 
         private List<FastApiDocumentTablesResponse.Summary> tablesOf(Long documentId) {
