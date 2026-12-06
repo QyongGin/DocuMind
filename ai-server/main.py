@@ -2957,41 +2957,47 @@ class DocumentMetadataPatch(BaseModel):
     academic_year: int | None = None
 
 
-# 메타데이터만 고칠 수 있는 칸. 학년도는 표 소개 글(table_cards, 임베딩하는 글)에 「학년도:」로 들어가므로 여기서 고치지 않는다
-METADATA_PATCH_FIELDS = (GROUP_KEY_METADATA_KEY,)
+# 메타데이터만 고칠 수 있는 칸. 둘 다 원문 청크, 검색 청크, 표 사실의 글과 임베딩에 들지 않는다
+METADATA_PATCH_FIELDS = (GROUP_KEY_METADATA_KEY, "academic_year")
 METADATA_PATCH_BATCH_SIZE = 500
 
 
 def _metadata_patch_targets() -> dict:
-    """묶음 값을 싣는 컬렉션. 표 소개 글은 묶음 값을 싣지 않는다(_build_table_cards)."""
+    """컬렉션마다 (컬렉션, 그 컬렉션이 싣는 고칠 칸). 표 소개 글은 학년도만 싣는다(_build_table_cards).
+
+    표 소개 글은 글에도 「학년도:」 줄이 있어 여기서는 메타데이터만 맞추고, 글과 임베딩은 부른 쪽이 /table-cards/rebuild로 다시 만든다.
+    """
     return {
-        DOCUMENT_COLLECTION_NAME: collection,
-        SOURCE_BLOCK_COLLECTION_NAME: source_block_collection,
-        RETRIEVAL_CHUNK_COLLECTION_NAME: retrieval_chunk_collection,
+        DOCUMENT_COLLECTION_NAME: (collection, set(METADATA_PATCH_FIELDS)),
+        SOURCE_BLOCK_COLLECTION_NAME: (source_block_collection, set(METADATA_PATCH_FIELDS)),
+        RETRIEVAL_CHUNK_COLLECTION_NAME: (retrieval_chunk_collection, set(METADATA_PATCH_FIELDS)),
+        TABLE_CARD_COLLECTION_NAME: (table_card_collection, {"academic_year"}),
     }
 
 
 def _patch_document_metadata(document_id: int, values: dict) -> dict:
-    """문서 하나의 모든 색인 항목에서 values의 칸만 고친다. 값이 None이면 그 칸을 지운다(Chroma update는 None 칸을 지운다).
+    """문서 하나의 색인 항목에서 values의 칸만 고친다. 값이 None이면 그 칸을 지운다(Chroma update는 None 칸을 지운다).
 
-    글, 임베딩, 다른 칸은 그대로다. 항목이 하나도 없으면 KeyError. 고친 뒤 질의 캐시를 비운다(BM25 색인이 메타데이터를 들고 있다).
+    컬렉션마다 그 컬렉션이 싣는 칸만 고친다. 글, 임베딩, 다른 칸은 그대로다. 항목이 하나도 없으면 KeyError.
+    고친 뒤 질의 캐시를 비운다(BM25 색인이 메타데이터를 들고 있다). collections에는 고친 컬렉션만 있다.
     """
     document_key = str(document_id)
-    targets = _metadata_patch_targets()
-    ids = {
-        name: _get_collection_entries_paged(chroma_collection, where={"document_id": document_key}, include=[])["ids"]
-        for name, chroma_collection in targets.items()
-    }
-    if not any(ids.values()):
+    plan = {}
+    for name, (chroma_collection, carried) in _metadata_patch_targets().items():
+        patch = {key: value for key, value in values.items() if key in carried}
+        if patch:
+            entry_ids = _get_collection_entries_paged(chroma_collection, where={"document_id": document_key}, include=[])["ids"]
+            plan[name] = (chroma_collection, patch, entry_ids)
+    if not any(entry_ids for _, _, entry_ids in plan.values()):
         raise KeyError(document_key)
     try:
-        for name, chroma_collection in targets.items():
-            for start in range(0, len(ids[name]), METADATA_PATCH_BATCH_SIZE):
-                batch = ids[name][start:start + METADATA_PATCH_BATCH_SIZE]
-                chroma_collection.update(ids=batch, metadatas=[dict(values) for _ in batch])
+        for chroma_collection, patch, entry_ids in plan.values():
+            for start in range(0, len(entry_ids), METADATA_PATCH_BATCH_SIZE):
+                batch = entry_ids[start:start + METADATA_PATCH_BATCH_SIZE]
+                chroma_collection.update(ids=batch, metadatas=[dict(patch) for _ in batch])
     finally:
         _invalidate_query_caches()
-    counts = {name: len(entry_ids) for name, entry_ids in ids.items()}
+    counts = {name: len(entry_ids) for name, (_, _, entry_ids) in plan.items()}
     logger.info("[metadata_patch] document_id=%s fields=%s counts=%s", document_key, ",".join(sorted(values)), counts)
     return {"document_id": document_key, "updated_entries": sum(counts.values()), "collections": counts,
             "fields": sorted(values)}
@@ -8079,19 +8085,20 @@ async def delete_document(document_id: int):
 @app.patch("/documents/{document_id}/metadata")
 async def patch_document_metadata(document_id: int, request: DocumentMetadataPatch):
     """
-    색인 메타데이터만 고친다(#343): 문서의 모든 색인 항목에서 group_key만 바꾸고 글과 임베딩은 그대로 둔다. null이나 빈 글은 칸을 지운다.
-    학년도는 표 소개 글의 임베딩 글에 들어가므로 받지 않는다(422). 고친 항목 수를 돌려준다.
+    색인 메타데이터만 고친다(#343): 문서의 색인 항목에서 group_key, academic_year만 바꾸고 글과 임베딩은 그대로 둔다.
+    null이나 빈 글은 칸을 지운다. 학년도를 바꾸면 표 소개 글의 글(「학년도:」 줄)은 부른 쪽이 /table-cards/rebuild로 다시 만든다.
+    고친 항목 수를 돌려준다.
     """
     fields = request.model_fields_set
-    if "academic_year" in fields:
-        raise HTTPException(status_code=422, detail="학년도는 표 소개 글에 들어가 메타데이터만 고칠 수 없습니다. 문서를 다시 색인하세요.")
     if not fields & set(METADATA_PATCH_FIELDS):
         raise HTTPException(status_code=422, detail=f"고칠 칸이 없습니다. 고칠 수 있는 칸: {', '.join(METADATA_PATCH_FIELDS)}")
     values = {}
     for field in METADATA_PATCH_FIELDS:
         if field in fields:
             value = getattr(request, field)
-            values[field] = value.strip() if isinstance(value, str) and value.strip() else None
+            if isinstance(value, str):
+                value = value.strip() or None
+            values[field] = value
     try:
         return await asyncio.to_thread(_patch_document_metadata, document_id, values)
     except KeyError as error:

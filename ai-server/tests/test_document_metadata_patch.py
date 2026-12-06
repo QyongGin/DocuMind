@@ -106,13 +106,28 @@ def test_excluded_document_is_updated_in_source_blocks(index):
     assert meta["group_key"] == "가나-입시" and meta["search_excluded"] is True
 
 
-def test_academic_year_is_refused(index):
-    # 학년도는 표 소개 글(임베딩하는 글)에 들어가므로 메타데이터만 고치면 글과 값이 어긋난다
+def test_academic_year_changes_metadata_in_four_collections_and_keeps_card_text(index):
     _upload(24, 2024, "가나-입시")
-    response = _patch(24, {"group_key": "가나-입시", "academic_year": 2025})
-    assert response.status_code == 422
+    before = _snapshot(index, 24)
+    response = _patch(24, {"academic_year": 2025})
+    assert response.status_code == 200
+    assert response.json()["collections"] == {
+        **{NAMES[name]: len(before[name]) for name in COLLECTIONS}, "table_cards": len(before["table_card_collection"])}
+    after = _snapshot(index, 24)
+    assert before["table_card_collection"]
+    for name in (*COLLECTIONS, "table_card_collection"):
+        for entry_id, (text, vector, meta) in before[name].items():
+            # 글과 임베딩은 그대로다. 소개 글의 「학년도:」 줄은 backend가 /table-cards/rebuild로 다시 만든다
+            assert after[name][entry_id] == (text, vector, {**meta, "academic_year": 2025})
+
+
+def test_null_academic_year_is_removed_and_group_key_untouched(index):
+    _upload(24, 2024, "가나-입시")
+    assert _patch(24, {"academic_year": None}).status_code == 200
+    for name in (*COLLECTIONS, "table_card_collection"):
+        metas = index.collections[name].get(where={"document_id": "24"}, include=["metadatas"])["metadatas"]
+        assert metas and all("academic_year" not in meta for meta in metas)
     metas = index.collections["collection"].get(where={"document_id": "24"}, include=["metadatas"])["metadatas"]
-    assert {meta["academic_year"] for meta in metas} == {2024}
     assert {meta["group_key"] for meta in metas} == {"가나-입시"}
 
 
