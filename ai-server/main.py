@@ -3223,6 +3223,7 @@ class ReviewCatalogEntry(BaseModel):
     posted_at: str | None = None
     academic_year: int | None = None
     group_key: str | None = None
+    post_key: str | None = None  # 같은 글(본문과 첨부)이 같은 값(선택). 없으면 상위 글 제목과 게시일로 가린다
 
 
 class GroupCandidatesRequest(BaseModel):

@@ -10,6 +10,7 @@
     title         제목(첨부면 파일명), parent_title 첨부면 상위 글 제목
     board, format 게시판, 파일 형식(없으면 None)
     posted_at     'YYYY-MM-DD' 또는 None
+    post_key      같은 글(본문과 첨부)이 같은 값을 가지는 열쇠(선택). 없으면 (글 제목, 게시일)로 가린다
     academic_year, group_key  backend가 지금 가진 값(없으면 None)
     blocks        원문 블록 목록(색인 순서): {text, table_numbers}. 표 번호가 있거나 표 줄이 든 블록이 표 블록이다
 """
@@ -213,8 +214,14 @@ def _body_lines(doc: dict, settings: CandidateSettings) -> dict[str, str]:
 
 
 # ---- 준비와 짝 신호 ----------------------------------------------------------------------------------------
-def _post_key(doc: dict) -> tuple[str, str] | None:
-    """같은 글을 묶는 값: (글 제목, 게시일). 첨부의 글 제목은 상위 글 제목이다. 게시일이 없으면 같은 글을 가리지 않는다."""
+def _post_key(doc: dict) -> str | tuple[str, str] | None:
+    """같은 글을 묶는 값. post_key(backend가 주는 같은 글 열쇠)가 있으면 그것이고, 없으면 (글 제목, 게시일)이다.
+
+    첨부의 글 제목은 상위 글 제목이다. post_key도 게시일도 없으면 같은 글을 가리지 않는다.
+    """
+    given = str(doc.get("post_key") or "").strip()
+    if given:
+        return given
     posted = str(doc.get("posted_at") or "").strip()
     post_title = str(doc.get("parent_title") or doc.get("title") or "").strip()
     return (post_title, posted) if posted and post_title else None

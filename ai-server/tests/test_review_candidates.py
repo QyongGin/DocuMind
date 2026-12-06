@@ -98,6 +98,17 @@ def test_body_and_attachment_of_same_post_are_not_editions():
     assert _member(_review("3"), "1")["edition"] is True
 
 
+def test_post_key_decides_same_post_when_given():
+    docs = _docs()
+    # 게시일이 달라도 같은 post_key면 같은 글이다
+    docs[2] = {**docs[2], "posted_at": "2026-02-04", "post_key": "글-26"}
+    docs[1] = {**docs[1], "post_key": "글-26"}
+    assert _member(_review(docs=docs), "3") is None
+    # 상위 글 제목과 게시일이 같아도 post_key가 다르면 다른 글이다
+    docs[2] = {**docs[2], "posted_at": "2026-02-03", "post_key": "글-27"}
+    assert _member(_review(docs=docs), "3")["signals"]["title"] is True
+
+
 def test_members_are_sorted_by_signal_count():
     ids = [m["document_id"] for m in _review()["members"]]
     assert ids.index("1") < ids.index("4")
@@ -158,7 +169,7 @@ def _upload(index, document_id: int, filename: str, texts: list[str], excluded: 
 
 def _catalog_entry(doc: dict) -> dict:
     return {key: doc[key] for key in ("document_id", "title", "parent_title", "board", "posted_at", "academic_year",
-                                      "group_key")}
+                                      "group_key", "post_key") if key in doc}
 
 
 def test_route_reads_blocks_from_index_including_excluded_target(index):
@@ -189,3 +200,12 @@ def test_route_rejects_target_missing_from_catalog(index):
     response = TestClient(main.app).post("/review/group-candidates", json={
         "document_id": "2", "catalog": [_catalog_entry(_docs()[0])]})
     assert response.status_code == 404
+
+
+def test_route_passes_post_key(index):
+    docs = {doc["document_id"]: doc for doc in _docs()}
+    for key in ("1", "2"):
+        _upload(index, int(key), docs[key]["title"], [BODY, PAY], excluded=False)
+    catalog = [{**_catalog_entry(docs[key]), "post_key": "같은-글"} for key in ("1", "2")]
+    body = TestClient(main.app).post("/review/group-candidates", json={"document_id": "2", "catalog": catalog}).json()
+    assert body["members"] == []
