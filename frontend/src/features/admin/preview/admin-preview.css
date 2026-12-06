@@ -68,6 +68,11 @@
   border-top: 1px solid var(--hairline-soft);
 }
 
+.sheet button {
+  min-width: 0;
+  line-height: 1.3;
+}
+
 .sheet-button {
   min-height: 40px;
   padding: 8px 16px;

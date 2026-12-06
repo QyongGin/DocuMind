@@ -34,14 +34,19 @@ export function summarizePreview(preview) {
   }
 }
 
-export function countMultiDocGroups(groups) {
-  return (groups ?? []).filter((group) => group.multiDocYears?.length > 0).length
+// 같은 해 문서가 여럿인데 대표 문서가 없는 해. 대표를 고른 해는 해 탭이 뜨므로 할 일에서 뺀다
+export function unresolvedYears(group) {
+  return (group?.multiDocYears ?? []).filter((year) => year.primaryDocumentId == null)
 }
 
-// 칩 거르기: 같은 해 여럿, 학년도 빈 문서. 둘 다 켜면 둘 다 맞는 묶음
+export function countMultiDocGroups(groups) {
+  return (groups ?? []).filter((group) => unresolvedYears(group).length > 0).length
+}
+
+// 칩 거르기: 같은 해 여럿(대표 없음), 학년도 빈 문서. 둘 다 켜면 둘 다 맞는 묶음
 export function filterGroups(groups, { multiOnly = false, missingYearOnly = false } = {}) {
   return (groups ?? []).filter((group) => {
-    if (multiOnly && !(group.multiDocYears?.length > 0)) return false
+    if (multiOnly && unresolvedYears(group).length === 0) return false
     if (missingYearOnly && !(group.missingYearCount > 0)) return false
     return true
   })
@@ -49,7 +54,7 @@ export function filterGroups(groups, { multiOnly = false, missingYearOnly = fals
 
 // 목록 행의 경고 글(같은 해 여럿, 학년도 빔)
 export function groupWarnings(group) {
-  const warnings = (group?.multiDocYears ?? []).map((year) => `${year.academicYear}학년도 문서 ${year.documentCount}개`)
+  const warnings = unresolvedYears(group).map((year) => `${year.academicYear}학년도 문서 ${year.documentCount}개`)
   if (group?.missingYearCount > 0) warnings.push(`학년도 빈 문서 ${group.missingYearCount}개`)
   return warnings
 }

@@ -383,10 +383,14 @@ function changeView(entry, { withItems = true } = {}) {
   return withItems ? { ...view, items } : view
 }
 
-function recordChange(kind, groupKeys, items, extra = {}) {
+// 같은 문서에 반영 중인 기록이 있으면 409(명세 5-5절). 값을 바꾸기 전에 부른다
+function assertNotApplying(documentIds) {
   const applying = changeLog.find((entry) => entry.status === 'APPLYING'
-    && entry.items.some((item) => items.some((other) => other.documentId === item.documentId)))
+    && entry.items.some((item) => documentIds.includes(item.documentId)))
   if (applying) throw mockError(409, 'CHANGE_IN_PROGRESS', '이 문서는 반영 중이에요.')
+}
+
+function recordChange(kind, groupKeys, items, extra = {}) {
   const entry = {
     id: nextChangeId++, kind, status: 'APPLYING', method: 'METADATA', groupKeys, items, pollsLeft: 2,
     createdAt: new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 19), ...extra,
@@ -402,6 +406,7 @@ function recordChange(kind, groupKeys, items, extra = {}) {
 function applyGroupChangeMock(change) {
   const keys = touchedGroupKeys(documents, change)
   const preview = groupPreview(change)
+  assertNotApplying(applyGroupMutation(structuredClone(documents), change).map((item) => item.documentId))
   const items = applyGroupMutation(documents, change)
   const entry = recordChange(change.type, [...new Set([...keys, ...touchedGroupKeys(documents, change)])], items, {
     method: change.type === 'PRIMARY' ? 'DB_ONLY' : 'METADATA',
@@ -420,6 +425,7 @@ function revertChangeMock(changeId) {
     const blocking = changeLog.filter((other) => other.id > entry.id && other.status === 'APPLIED').at(-1)
     throw mockError(409, 'CHANGE_NOT_LATEST', '더 최근 반영이 있어 되돌릴 수 없어요.', { blockingChangeId: blocking?.id ?? null })
   }
+  assertNotApplying(entry.items.map((item) => item.documentId))
   const keyOf = { GROUP_KEY: 'groupKey', ACADEMIC_YEAR: 'academicYear', YEAR_PRIMARY: 'yearPrimary' }
   const items = entry.items.map((item) => {
     const target = documents.find((document) => document.id === item.documentId)
@@ -432,6 +438,7 @@ function revertChangeMock(changeId) {
 }
 
 function syncIndexMock(documentIds) {
+  assertNotApplying(documentIds)
   const items = documentIds.map((documentId) => ({ documentId, field: 'INDEX', before: null, after: null, indexStatus: 'DONE' }))
   const groupKeys = [...new Set(documentIds.map((id) => documents.find((item) => item.id === id)?.groupKey).filter(Boolean))]
   const entry = recordChange('INDEX_SYNC', groupKeys, items)

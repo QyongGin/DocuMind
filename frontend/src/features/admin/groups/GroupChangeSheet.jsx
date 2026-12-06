@@ -57,6 +57,11 @@ export function GroupChangeSheet({ type, groupKey, documents = [], groupKeys = [
 
   const submit = (event) => {
     event.preventDefault()
+    // 빈 이름은 「묶음에서 빼기」를 고른 때만 null로 보낸다
+    if (type === 'MOVE' && !values.leaveGroup && !values.name.trim()) {
+      setProblem('옮길 묶음 이름을 넣어 주세요.')
+      return
+    }
     const change = buildChange(type, values, { groupKey, documents })
     const found = groupChangeProblem(change, { existingGroupKeys: [...otherGroupKeys, groupKey] })
     if (found) {

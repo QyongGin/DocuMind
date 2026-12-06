@@ -75,6 +75,14 @@ test('묶음 목록: 같은 해 여럿 수와 거르기', () => {
   assert.equal(filterGroups(groups, {}).length, 3)
 })
 
+test('대표 문서를 고른 해는 같은 해 여럿으로 세지 않는다', () => {
+  const resolved = { groupKey: '가나대학 학사일정', documentCount: 3, years: [2025, 2026],
+    multiDocYears: [{ academicYear: 2026, documentCount: 2, primaryDocumentId: 620 }], missingYearCount: 0 }
+  assert.equal(countMultiDocGroups([resolved]), 0)
+  assert.deepEqual(filterGroups([resolved], { multiOnly: true }), [])
+  assert.deepEqual(groupWarnings(resolved), [])
+})
+
 test('묶음 행 경고 글', () => {
   assert.deepEqual(groupWarnings(groups[1]), ['2026학년도 문서 2개', '학년도 빈 문서 1개'])
   assert.deepEqual(groupWarnings(groups[0]), [])
