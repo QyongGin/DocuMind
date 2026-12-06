@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
@@ -20,10 +21,13 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 // FastAPI 서버와 통신하는 HTTP 클라이언트
 @Slf4j
@@ -31,21 +35,49 @@ import java.util.Objects;
 @Component
 public class FastApiClient {
 
+    private static final Duration DEFAULT_REVIEW_TIMEOUT = Duration.ofSeconds(60);
+
     private final WebClient blockingWebClient;
     private final WebClient streamingWebClient;
     private final Duration responseTimeout;
     private final Duration tableTimeout;
+    private final Duration reviewTimeout;
 
+    /**
+     * 묶음 후보 대기를 기본값(60초)으로 만든다.
+     *
+     * @param blockingWebClient  응답을 한 번에 받는 WebClient
+     * @param streamingWebClient SSE 스트림용 WebClient
+     * @param responseTimeout    업로드, 다시 색인, 질의응답 대기
+     * @param tableTimeout       표 조회와 짧은 관리 호출 대기
+     */
+    public FastApiClient(WebClient blockingWebClient, WebClient streamingWebClient,
+                         Duration responseTimeout, Duration tableTimeout) {
+        this(blockingWebClient, streamingWebClient, responseTimeout, tableTimeout, DEFAULT_REVIEW_TIMEOUT);
+    }
+
+    /**
+     * FastAPI 클라이언트를 만든다.
+     *
+     * @param blockingWebClient  응답을 한 번에 받는 WebClient
+     * @param streamingWebClient SSE 스트림용 WebClient
+     * @param responseTimeout    업로드, 다시 색인, 질의응답 대기
+     * @param tableTimeout       표 조회와 짧은 관리 호출(표 앞뒤 줄, 메타데이터 고치기, 표 소개 글 다시 만들기) 대기
+     * @param reviewTimeout      묶음 후보 대기(문서 목록 전체를 읽어 표 조회보다 길다)
+     */
+    @Autowired
     public FastApiClient(
             @Qualifier("fastApiBlockingWebClient") WebClient blockingWebClient,
             @Qualifier("fastApiStreamingWebClient") WebClient streamingWebClient,
             @Value("${fastapi.response-timeout:180s}") Duration responseTimeout,
-            @Value("${fastapi.table-timeout:10s}") Duration tableTimeout
+            @Value("${fastapi.table-timeout:10s}") Duration tableTimeout,
+            @Value("${fastapi.review-timeout:60s}") Duration reviewTimeout
     ) {
         this.blockingWebClient = blockingWebClient;
         this.streamingWebClient = streamingWebClient;
         this.responseTimeout = responseTimeout;
         this.tableTimeout = tableTimeout;
+        this.reviewTimeout = reviewTimeout;
     }
 
     // PDF 파일과 document_id를 FastAPI에 전송해 청킹·임베딩·저장을 요청
@@ -306,6 +338,105 @@ public class FastApiClient {
     }
 
     /**
+     * 대상 문서의 묶음 후보와 학년도 후보를 AI 서버에서 받는다(#345). 문서 목록 전체를 읽으므로 묶음 후보 대기(기본 60초)를 쓴다.
+     *
+     * @param documentId 대상 문서
+     * @param catalog    견줄 문서 목록. 대상 문서를 꼭 넣는다
+     * @return 묶음 후보 구성원, 학년도 후보, 약한 구성원
+     * @throws CustomException 503이면 FASTAPI_UNAVAILABLE(색인의 원문을 못 읽음), 대상이 목록에 없는 404 등은 FASTAPI_QUERY_FAILED
+     */
+    public FastApiGroupCandidatesResponse findGroupCandidates(
+            Long documentId, List<FastApiGroupCandidatesRequest.CatalogEntry> catalog) {
+        FastApiGroupCandidatesRequest request = new FastApiGroupCandidatesRequest(documentId, catalog);
+        return call("POST /review/group-candidates", reviewTimeout, () -> blockingWebClient.post()
+                .uri("/review/group-candidates")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .retrieve()
+                .bodyToMono(FastApiGroupCandidatesResponse.class));
+    }
+
+    /**
+     * 문서의 표마다 표 머리와 앞뒤 줄(주석, 범례 후보)을 AI 서버에서 받는다(#345). 검색 제외 문서도 된다.
+     *
+     * @param documentId 문서 번호
+     * @return 표마다 한 항목. 표가 없는 문서는 빈 목록(정상)
+     * @throws CustomException 표 조각을 읽지 못한 503은 FASTAPI_UNAVAILABLE
+     */
+    public List<FastApiTableContext> getTableContext(Long documentId) {
+        List<FastApiTableContext> tables = call("GET /documents/" + documentId + "/table-context", tableTimeout,
+                () -> blockingWebClient.get()
+                        .uri("/documents/{id}/table-context", documentId)
+                        .retrieve()
+                        .bodyToMono(new ParameterizedTypeReference<List<FastApiTableContext>>() {}));
+        return List.copyOf(tables);
+    }
+
+    /**
+     * 문서의 색인 메타데이터(묶음 값, 학년도)만 고친다(#345). 글과 임베딩은 그대로다.
+     * 학년도를 고쳤으면 표 소개 글 글자에도 학년도가 들어가므로 이어서 {@link #rebuildTableCards(List)}를 부른다.
+     *
+     * @param documentId 문서 번호
+     * @param patch      보낼 칸. 보내지 않는 칸은 건드리지 않고 null로 보낸 칸은 지운다
+     * @return 고친 항목 수. 0이면 색인에 그 문서가 없다
+     * @throws IllegalArgumentException 고칠 칸이 없으면(AI 서버가 422로 거절하므로 부르지 않는다)
+     */
+    public FastApiMetadataPatchResponse patchMetadata(Long documentId, MetadataPatch patch) {
+        if (patch == null || patch.isEmpty()) {
+            throw new IllegalArgumentException("고칠 메타데이터 칸이 없습니다.");
+        }
+        // 본문을 직접 JSON 글로 만든다. null 칸을 빼는 코덱 설정이 있어도 「지움」이 그대로 간다
+        String body = patch.toJson();
+        return call("PATCH /documents/" + documentId + "/metadata", tableTimeout, () -> blockingWebClient.patch()
+                .uri("/documents/{id}/metadata", documentId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .retrieve()
+                .bodyToMono(FastApiMetadataPatchResponse.class));
+    }
+
+    /**
+     * 문서들의 표 소개 글을 다시 만든다(학년도를 고친 뒤 부른다).
+     *
+     * @param documentIds 문서 번호들
+     * @return 다시 만든 결과. 문서 하나라도 실패하면 status가 partial이고 failed에 있다
+     * @throws IllegalArgumentException 목록이 비었으면(빈 본문은 AI 서버에서 색인된 모든 문서다)
+     */
+    public FastApiTableCardRebuildResponse rebuildTableCards(List<Long> documentIds) {
+        if (documentIds == null || documentIds.isEmpty()) {
+            throw new IllegalArgumentException("표 소개 글을 다시 만들 문서가 없습니다.");
+        }
+        Map<String, List<Long>> body = Map.of("document_ids", List.copyOf(documentIds));
+        return call("POST /table-cards/rebuild", tableTimeout, () -> blockingWebClient.post()
+                .uri("/table-cards/rebuild")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .retrieve()
+                .bodyToMono(FastApiTableCardRebuildResponse.class));
+    }
+
+    // 관리 호출 하나. 실패를 다른 조회와 같은 ErrorCode로 바꾼다
+    private <T> T call(String label, Duration timeout, Supplier<Mono<T>> request) {
+        try {
+            T response = request.get().block(timeout);
+            return Objects.requireNonNull(response, () -> "FastAPI " + label + " 응답이 null입니다.");
+        } catch (WebClientResponseException.ServiceUnavailable e) {
+            log.warn("FastAPI {} 서비스 불가", label, e);
+            throw new CustomException(ErrorCode.FASTAPI_UNAVAILABLE);
+        } catch (WebClientRequestException e) {
+            log.warn("FastAPI {} 연결 실패", label, e);
+            throw new CustomException(ErrorCode.FASTAPI_CONNECTION_FAILED);
+        } catch (IllegalStateException e) {
+            // .block(Duration) 타임아웃 시 Reactor가 IllegalStateException을 던진다
+            log.warn("FastAPI {} 응답 타임아웃", label, e);
+            throw new CustomException(ErrorCode.FASTAPI_TIMEOUT);
+        } catch (RuntimeException e) {
+            log.warn("FastAPI {} 호출 실패", label, e);
+            throw new CustomException(ErrorCode.FASTAPI_QUERY_FAILED);
+        }
+    }
+
+    /**
      * FastAPI에서 진행 중인 문서 처리 progress를 조회한다.
      *
      * @param documentId 조회할 문서의 PK
@@ -384,6 +515,13 @@ public class FastApiClient {
         addPart(body, "category", metadata.categoryName());
         // 참일 때만 보낸다. 보통 문서의 요청은 전과 같다
         addPart(body, "search_excluded", metadata.searchExcluded() ? Boolean.TRUE : null);
+        // 값이 있을 때만 보낸다(#345). 없으면 요청이 전과 같다
+        addPart(body, "group_key", blankToNull(metadata.groupKey()));
+        addPart(body, "notes_ledger", blankToNull(metadata.notesLedgerJson()));
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private static void addPart(MultipartBodyBuilder body, String name, Object value) {
