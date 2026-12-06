@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  changeErrorText,
+  countMultiDocGroups,
+  errorCode,
+  filterGroups,
+  groupWarnings,
+  mismatchDocumentIds,
+  revertBlockReason,
+  summarizePreview,
+  yearRows,
+} from './groupView.js'
+
+// 데이터는 지어낸 학교(가나대학)다
+const groups = [
+  { groupKey: '가나대학 장학금 안내', documentCount: 4, years: [2023, 2024, 2025, 2026],
+    multiDocYears: [], missingYearCount: 0, pendingCount: 1 },
+  { groupKey: '가나대학 학사일정', documentCount: 5, years: [2025, 2026],
+    multiDocYears: [{ academicYear: 2026, documentCount: 2, primaryDocumentId: null }],
+    missingYearCount: 1, pendingCount: 0 },
+  { groupKey: '가나대학 기숙사 안내', documentCount: 2, years: [2025],
+    multiDocYears: [], missingYearCount: 1, pendingCount: 0 },
+]
+
+test('미리 보기 요약: 해 탭 증감은 생김 빼기 사라짐', () => {
+  const summary = summarizePreview({
+    gained: [{ documentId: 620, tableNumber: 1 }, { documentId: 620, tableNumber: 2 }, { documentId: 590, tableNumber: 1 }],
+    lost: [{ documentId: 621, tableNumber: 1 }],
+    warnings: [],
+  })
+  assert.equal(summary.net, 2)
+  assert.equal(summary.netLabel, '해 탭 +2')
+  assert.equal(summary.lostLabel, '사라지는 표 1개')
+})
+
+test('미리 보기 요약: 줄어들면 빼기 기호, 그대로면 0, 사라짐이 없으면 빨간 글 없음', () => {
+  assert.equal(summarizePreview({ gained: [], lost: [{}, {}] }).netLabel, '해 탭 −2')
+  const same = summarizePreview({ gained: [], lost: [], warnings: [] })
+  assert.equal(same.netLabel, '해 탭 0')
+  assert.equal(same.lostLabel, null)
+})
+
+test('미리 보기 경고 글: 서버 문구를 그대로, 없으면 코드로 만든다', () => {
+  const summary = summarizePreview({
+    gained: [], lost: [],
+    warnings: [
+      { code: 'MULTI_MATCH_IN_YEAR', academicYear: 2026, message: '2026학년도에 문서가 둘이라 표 2개가 탭에서 빠져요. 대표 문서를 고르세요.' },
+      { code: 'YEAR_MISSING', groupKey: '가나대학 학사일정' },
+      { code: 'GROUP_EMPTIED', groupKey: '가나대학 학사일정 공지' },
+      { code: 'MULTI_MATCH_IN_YEAR', academicYear: 2025 },
+    ],
+  })
+  assert.deepEqual(summary.warnings, [
+    '2026학년도에 문서가 둘이라 표 2개가 탭에서 빠져요. 대표 문서를 고르세요.',
+    '가나대학 학사일정에 학년도가 빈 문서가 있어요.',
+    '가나대학 학사일정 공지에 문서가 하나만 남아요.',
+    '2025학년도에 문서가 여럿이에요. 대표 문서를 고르세요.',
+  ])
+})
+
+test('미리 보기 요약: 빈 응답도 0으로 읽는다', () => {
+  const summary = summarizePreview(null)
+  assert.equal(summary.net, 0)
+  assert.deepEqual(summary.warnings, [])
+})
+
+test('묶음 목록: 같은 해 여럿 수와 거르기', () => {
+  assert.equal(countMultiDocGroups(groups), 1)
+  assert.deepEqual(filterGroups(groups, { multiOnly: true }).map((group) => group.groupKey), ['가나대학 학사일정'])
+  assert.deepEqual(
+    filterGroups(groups, { missingYearOnly: true }).map((group) => group.groupKey),
+    ['가나대학 학사일정', '가나대학 기숙사 안내'],
+  )
+  assert.equal(filterGroups(groups, {}).length, 3)
+})
+
+test('묶음 행 경고 글', () => {
+  assert.deepEqual(groupWarnings(groups[1]), ['2026학년도 문서 2개', '학년도 빈 문서 1개'])
+  assert.deepEqual(groupWarnings(groups[0]), [])
+})
+
+test('해마다 문서: 학년도 큰 순, 학년도 빈 문서는 맨 아래, 같은 해 여럿 표시', () => {
+  const rows = yearRows([
+    { documentId: 590, academicYear: 2025, yearPrimary: false },
+    { documentId: 700, academicYear: null, yearPrimary: false },
+    { documentId: 621, academicYear: 2026, yearPrimary: false },
+    { documentId: 620, academicYear: 2026, yearPrimary: true },
+  ])
+  assert.deepEqual(rows.map((row) => row.academicYear), [2026, 2025, null])
+  assert.equal(rows[0].multi, true)
+  assert.equal(rows[0].primaryDocumentId, 620)
+  assert.deepEqual(rows[0].documents.map((document) => document.documentId), [620, 621])
+  assert.equal(rows[1].multi, false)
+  assert.equal(rows[2].multi, false, '학년도 빈 문서는 같은 해로 묶지 않는다')
+})
+
+test('오류 코드: 응답 code를 읽고, 없으면 data.code', () => {
+  assert.equal(errorCode(Object.assign(new Error('x'), { code: 'CHANGE_IN_PROGRESS' })), 'CHANGE_IN_PROGRESS')
+  assert.equal(errorCode(Object.assign(new Error('x'), { data: { code: 'CHANGE_NOT_LATEST' } })), 'CHANGE_NOT_LATEST')
+  assert.equal(errorCode(new Error('x')), null)
+})
+
+test('반영 실패 글: 서버 문구에 막는 반영 번호를 붙인다', () => {
+  const busy = Object.assign(new Error('이 문서는 반영 중이에요.'), { status: 409, code: 'CHANGE_IN_PROGRESS' })
+  assert.equal(changeErrorText(busy), '이 문서는 반영 중이에요. 끝난 뒤 다시 해 주세요.')
+  const notLatest = Object.assign(new Error('더 최근 반영이 있어 되돌릴 수 없어요.'), {
+    status: 409, code: 'CHANGE_NOT_LATEST', detail: { blockingChangeId: 305 },
+  })
+  assert.equal(changeErrorText(notLatest), '더 최근 반영이 있어 되돌릴 수 없어요. 막는 기록 #305')
+  assert.equal(changeErrorText(new Error('서버와 통신하지 못했습니다.')), '서버와 통신하지 못했습니다.')
+})
+
+test('되돌리기 막힘 까닭', () => {
+  assert.equal(revertBlockReason({ status: 'APPLIED', kind: 'MOVE', revertible: true }), null)
+  assert.equal(revertBlockReason({ status: 'APPLIED', kind: 'IMPORT', revertible: false }), '되돌리지 않는 종류예요.')
+  assert.equal(revertBlockReason({ status: 'REVERTED', kind: 'MOVE', revertible: false }), '이미 되돌렸어요.')
+  assert.equal(revertBlockReason({ status: 'APPLYING', kind: 'MOVE', revertible: false }), '반영하고 있어요.')
+  assert.equal(revertBlockReason({ status: 'FAILED', kind: 'MOVE', revertible: false }), '실패해서 바뀐 것이 없어요.')
+  assert.equal(revertBlockReason({ status: 'MISMATCH', kind: 'MOVE', revertible: false }), '색인을 먼저 맞춰 주세요.')
+  assert.equal(revertBlockReason({ status: 'APPLIED', kind: 'MOVE', revertible: false }), '더 최근 반영이 있어요.')
+})
+
+test('색인 어긋남 문서', () => {
+  assert.deepEqual(
+    mismatchDocumentIds({ documents: [
+      { documentId: 620, lastChangeStatus: 'APPLIED' },
+      { documentId: 621, lastChangeStatus: 'MISMATCH' },
+    ] }),
+    [621],
+  )
+  assert.deepEqual(mismatchDocumentIds(null), [])
+})
