@@ -116,6 +116,24 @@ class ChangePreviewServiceTest {
     }
 
     @Test
+    @DisplayName("GROUP_EMPTIED는 둘 이상이던 묶음이 하나가 될 때만: 새 묶음(0→1)과 원래 하나이던 묶음은 경고하지 않는다")
+    void groupEmptied_onlyWhenShrinkingToOne() {
+        Document alone = save(OLD, 2024);
+        Document moved = save(GROUP, 2025);
+        save(GROUP, 2026);
+        save(GROUP, 2024);
+
+        ChangePreview toNew = previewService.preview(List.of(ChangeTarget.of(moved.getId()).groupKey("가나대학 새 묶음")));
+        ChangePreview single = previewService.preview(List.of(ChangeTarget.of(alone.getId()).academicYear(2023)));
+
+        assertEquals(List.of(new ChangePreview.Group("가나대학 새 묶음", 0, 1), new ChangePreview.Group(GROUP, 3, 2)),
+                toNew.groups());
+        assertTrue(toNew.warnings().stream().noneMatch(w -> w.code() == ChangePreview.WarningCode.GROUP_EMPTIED));
+        assertEquals(List.of(new ChangePreview.Group(OLD, 1, 1)), single.groups());
+        assertTrue(single.warnings().isEmpty());
+    }
+
+    @Test
     @DisplayName("대표 문서를 고르면 빠졌던 해가 돌아와 탭을 얻는다")
     void choosePrimary_gainsTabs() {
         Document y2026 = save(GROUP, 2026);

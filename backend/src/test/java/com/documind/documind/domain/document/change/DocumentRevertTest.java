@@ -11,9 +11,11 @@ import com.documind.documind.domain.document.change.DocumentChange.Kind;
 import com.documind.documind.domain.document.change.DocumentChange.Method;
 import com.documind.documind.domain.document.change.DocumentChange.Status;
 import com.documind.documind.domain.document.notes.NotesLedgerRepository;
+import com.documind.documind.domain.document.notes.TableNote;
 import com.documind.documind.domain.document.notes.TableNoteRepository;
 import com.documind.documind.domain.document.review.DocumentReview;
 import com.documind.documind.domain.document.review.DocumentReviewRepository;
+import com.documind.documind.domain.document.review.ReviewDraft;
 import com.documind.documind.global.auth.JwtProvider;
 import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.ErrorCode;
@@ -195,12 +197,16 @@ class DocumentRevertTest {
     }
 
     @Test
-    @DisplayName("승인 반영을 되돌리면 검색 제외로 다시 색인하고 검토 대기, 묶음 없음이 되며 검토가 다시 열린다")
+    @DisplayName("승인 반영을 되돌리면 검색 제외로 다시 색인하고 검토 대기, 묶음 없음이 되며 검토가 다시 열린다. 새 검토의 초안은 "
+            + "되돌린 반영의 뒤 값(승인한 초안)이다")
     void revert_approvalBackToPending() {
         Document doc = save("2026 장학금", null, 2026);
         doc.markPendingReview();
         withOriginal(documentRepository.save(doc));
-        Long approved = await(changeService.apply(ChangeCommand.of(Kind.REVIEW, "{}", admin.getId(),
+        String draft = new ReviewDraft(GROUP, List.of(), 2026, false, true, new ReviewDraft.Notes(true, false,
+                Map.of(1, new ReviewDraft.Table(List.of(new ReviewDraft.Line(1, "※ 가나대학 주석",
+                        TableNote.Source.ADMIN)), List.of())))).toJson();
+        Long approved = await(changeService.apply(ChangeCommand.of(Kind.REVIEW, draft, admin.getId(),
                 List.of(ChangeTarget.of(doc.getId()).groupKey(GROUP).searchExcluded(false)
                         .reviewStatus(DocumentReviewStatus.APPROVED)))).changeId()).getId();
         assertEquals(DocumentReviewStatus.APPROVED, reload(doc).getReviewStatus());
@@ -217,7 +223,27 @@ class DocumentRevertTest {
         verify(fastApiClient, times(2)).uploadDocument(any(Resource.class), anyString(), eq(doc.getId()),
                 metadata.capture());
         assertTrue(metadata.getAllValues().get(1).searchExcluded());
-        assertTrue(reviewRepository.findByDocumentIdAndState(doc.getId(), DocumentReview.State.OPEN).isPresent());
+        DocumentReview reopened = reviewRepository.findByDocumentIdAndState(doc.getId(), DocumentReview.State.OPEN)
+                .orElseThrow();
+        assertEquals(ReviewDraft.read(draft), ReviewDraft.read(reopened.getDraftJson()));
+        assertEquals(1, reopened.getDraftVersion());
+    }
+
+    @Test
+    @DisplayName("검토 반영이 아닌 반영의 요청 본문은 초안이 아니므로 되돌린 뒤 새 검토의 초안으로 쓰지 않는다")
+    void revert_nonReviewKind_opensEmptyDraft() {
+        Document doc = save("2026 장학금", null, 2026);
+        doc.markPendingReview();
+        withOriginal(documentRepository.save(doc));
+        Long applied = await(changeService.apply(ChangeCommand.of(Kind.MOVE, "{\"type\":\"MOVE\"}", admin.getId(),
+                List.of(ChangeTarget.of(doc.getId()).groupKey(GROUP).searchExcluded(false)
+                        .reviewStatus(DocumentReviewStatus.APPROVED)))).changeId()).getId();
+
+        await(changeService.revert(applied, admin.getId()).changeId());
+
+        DocumentReview reopened = reviewRepository.findByDocumentIdAndState(doc.getId(), DocumentReview.State.OPEN)
+                .orElseThrow();
+        assertNull(reopened.getDraftJson());
     }
 
     @Test
