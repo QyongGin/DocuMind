@@ -237,6 +237,24 @@ class ReviewCandidateServiceTest {
     }
 
     @Test
+    @DisplayName("기존 문서에 DB 대장이 없으면 처음 열 때 초안 주석은 기호 규칙 후보다. 색인에만 있는 대장 줄은 초안에 오지 않으므로 "
+            + "그대로 반영하면 주석을 고치지 않은 표의 대장도 바뀐다(#374에서 반영을 막는 까닭)")
+    void candidates_existingWithoutLedger_seedsRuleLinesOnly() {
+        when(fastApiClient.getTableContext(other.getId())).thenReturn(context());
+        when(fastApiClient.findGroupCandidates(anyLong(), anyList())).thenReturn(new FastApiGroupCandidatesResponse(
+                String.valueOf(other.getId()), "RULE", null, List.of(), List.of(), List.of()));
+
+        DocumentReview review = await(candidateService.start(other.getId(), "RULE").reviewId());
+
+        ReviewDraft draft = ReviewDraft.read(review.getDraftJson());
+        // 표 1의 「※ 장학금은 …」 줄(지난 대장에 있던 줄)은 기호 규칙 후보가 아니라 빠진다
+        assertEquals(List.of(new ReviewDraft.Line(2, RULE_LINE, TableNote.Source.RULE)),
+                draft.notes().tables().get(1).after());
+        assertEquals(List.of(new ReviewDraft.Line(1, "※ 일정은 바뀔 수 있음", TableNote.Source.RULE)),
+                draft.notes().tables().get(2).after());
+    }
+
+    @Test
     @DisplayName("AI 서버가 묶음 후보를 못 내면 후보 상태는 실패이고 이유를 남기며, 다시 만들 수 있다")
     void candidates_aiFailure_marksFailed() {
         when(fastApiClient.findGroupCandidates(anyLong(), anyList()))

@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,6 +83,7 @@ public class DocumentChangeService {
     private final DocumentChangeWriter writer;
     private final ChangeIndexer indexer;
     private final OriginalFiles originalFiles;
+    private final IndexLedgerGuard ledgerGuard;
     private final TransactionTemplate transactionTemplate;
     private final Executor executor;
 
@@ -95,6 +97,7 @@ public class DocumentChangeService {
      * @param writer              DB 쓰기
      * @param indexer             색인 넣기
      * @param originalFiles       원본 파일
+     * @param ledgerGuard         색인에만 있는 주석 대장 지키기(색인 맞추기)
      * @param transactionTemplate 단계마다 트랜잭션
      * @param executor            문서 처리 실행기(업로드와 한 줄로 서서 AI 서버를 겹쳐 쓰지 않는다)
      */
@@ -102,7 +105,7 @@ public class DocumentChangeService {
                                  DocumentChangeRepository changeRepository, DocumentChangeItemRepository itemRepository,
                                  DocumentReviewRepository reviewRepository, UserRepository userRepository,
                                  DocumentChangeWriter writer, ChangeIndexer indexer, OriginalFiles originalFiles,
-                                 TransactionTemplate transactionTemplate,
+                                 IndexLedgerGuard ledgerGuard, TransactionTemplate transactionTemplate,
                                  @Qualifier("documentProcessingExecutor") Executor executor) {
         this.lockRepository = lockRepository;
         this.documentRepository = documentRepository;
@@ -113,6 +116,7 @@ public class DocumentChangeService {
         this.writer = writer;
         this.indexer = indexer;
         this.originalFiles = originalFiles;
+        this.ledgerGuard = ledgerGuard;
         this.transactionTemplate = transactionTemplate;
         this.executor = executor;
     }
@@ -135,7 +139,9 @@ public class DocumentChangeService {
 
     /**
      * 색인을 지금 DB 값에 맞춘다(색인 맞추기). 원본이 있는 문서는 지우고 다시 색인하고, 없는 문서는 묶음 값과 학년도를
-     * PATCH한다. DB는 바꾸지 않으며 같은 문서를 여러 번 맞춰도 결과가 같다.
+     * PATCH한다. DB는 바꾸지 않으며 같은 문서를 여러 번 맞춰도 결과가 같다. 원본이 있어도 DB에 주석 대장이 없고 색인에만 대장
+     * 표시가 있는 문서(확인하지 못한 문서 포함)는 다시 색인하면 그 대장이 사라지므로 PATCH만 하고, 반영 항목 NOTES_LEDGER에
+     * {@link IndexStatus#LEDGER_KEPT}로 남긴다.
      *
      * @param documentIds 문서 번호(1~200개, 겹친 번호는 하나로 본다)
      * @param createdBy   요청한 관리자(users.id)
@@ -143,7 +149,9 @@ public class DocumentChangeService {
      * @throws CustomException 없는 문서 DOCUMENT_NOT_FOUND, 진행 중인 반영 CHANGE_IN_PROGRESS
      */
     public ChangeResult syncIndex(List<Long> documentIds, Long createdBy) {
-        Run run = transactionTemplate.execute(status -> startSync(documentIds.stream().distinct().toList(), createdBy));
+        List<Long> ids = documentIds.stream().distinct().toList();
+        Set<Long> keepLedger = ledgerKept(ids);
+        Run run = transactionTemplate.execute(status -> startSync(ids, keepLedger, createdBy));
         submit(run, () -> sync(run));
         return run.result();
     }
@@ -504,14 +512,35 @@ public class DocumentChangeService {
 
     // ---- 색인 맞추기
 
-    private Run startSync(List<Long> ids, Long createdBy) {
+    // 다시 색인하면 색인의 주석 대장이 사라질 문서: 원본이 있고 DB에 대장이 없는데 색인에 대장 표시가 있다. 잠그기 전에 AI 서버를
+    // 부른다. 읽지 못하면 다시 색인하지 않는 쪽으로 둔다(PATCH도 실패하면 그 문서는 FAILED로 남는다)
+    private Set<Long> ledgerKept(List<Long> ids) {
+        Set<Long> kept = new HashSet<>();
+        for (Document document : documentRepository.findAllById(ids)) {
+            if (originalFiles.find(document).isEmpty()) {
+                continue;
+            }
+            try {
+                if (ledgerGuard.indexOnly(document.getId())) {
+                    kept.add(document.getId());
+                }
+            } catch (RuntimeException e) {
+                log.warn("색인 요약을 읽지 못해 다시 색인하지 않습니다. documentId={}", document.getId(), e);
+                kept.add(document.getId());
+            }
+        }
+        return kept;
+    }
+
+    private Run startSync(List<Long> ids, Set<Long> keepLedger, Long createdBy) {
         if (ids.isEmpty() || ids.size() > 200) {
             throw new IllegalArgumentException("색인 맞추기 문서는 1~200개여야 합니다.");
         }
         Map<Long, Document> documents = lock(ids);
         List<Plan> plans = new ArrayList<>();
         for (Document document : documents.values()) {
-            Method method = originalFiles.find(document).isPresent() ? Method.REINDEX : Method.METADATA;
+            Method method = originalFiles.find(document).isPresent() && !keepLedger.contains(document.getId())
+                    ? Method.REINDEX : Method.METADATA;
             plans.add(new Plan(document.getId(), method, true, true));
         }
         plans.sort(Comparator.comparingInt(plan -> plan.method() == Method.REINDEX ? 0 : 1));
@@ -527,6 +556,10 @@ public class DocumentChangeService {
                     itemRepository.save(DocumentChangeItem.of(change.getId(), plan.documentId(), field, value, value,
                             IndexStatus.PENDING));
                 }
+            }
+            if (keepLedger.contains(plan.documentId())) {
+                itemRepository.save(DocumentChangeItem.of(change.getId(), plan.documentId(), Field.NOTES_LEDGER, null,
+                        null, IndexStatus.LEDGER_KEPT));
             }
         }
         writer.finish(plans.stream().filter(plan -> plan.method() == Method.REINDEX).map(Plan::documentId).toList(),
@@ -634,7 +667,8 @@ public class DocumentChangeService {
     private void markItems(Long changeId, Long documentId, IndexStatus status) {
         transactionTemplate.executeWithoutResult(tx -> itemRepository.findAllByChangeIdOrderByIdAsc(changeId).stream()
                 .filter(item -> item.getDocumentId().equals(documentId))
-                .filter(item -> item.getIndexStatus() != IndexStatus.SKIPPED)
+                .filter(item -> item.getIndexStatus() != IndexStatus.SKIPPED
+                        && item.getIndexStatus() != IndexStatus.LEDGER_KEPT)
                 .forEach(item -> item.markIndexStatus(status)));
     }
 

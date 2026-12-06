@@ -38,7 +38,12 @@ public class DocumentChangeItem {
         /** 색인에 넣지 못함. */
         FAILED,
         /** 넣었다가 전 값으로 돌림. */
-        ROLLED_BACK
+        ROLLED_BACK,
+        /**
+         * 색인 맞추기에서 다시 색인하지 않고 색인의 주석 대장을 그대로 둠: DB에 대장이 없고 색인에만 대장 표시가 있어
+         * (또는 확인하지 못해) 다시 색인하면 대장이 사라진다. 대장 넣기 뒤에 다시 맞춘다.
+         */
+        LEDGER_KEPT
     }
 
     @Id

@@ -58,6 +58,8 @@ public class CheckService {
     private static final String NO_GROUP_SKIPPED = "이 문서는 묶음이 없어요.";
     private static final String AI_SKIPPED = "AI 서버에서 묶음 후보를 읽지 못했어요.";
     private static final String QUEUE_FULL = "검사를 기다리는 일이 많아 시작하지 못했어요. 잠시 뒤 다시 해 주세요.";
+    // 색인 어긋남의 고침: 대장 넣기(corpus notes). DB에 대장이 없고 색인에만 있을 때
+    private static final String NOTES_IMPORT = "NOTES_IMPORT";
 
     private final CheckRunRepository runRepository;
     private final CheckDataRepository dataRepository;
@@ -356,7 +358,9 @@ public class CheckService {
         Map<Long, DocumentChangeItem> latest = new LinkedHashMap<>();
         transactionTemplate.executeWithoutResult(status -> dataRepository.findLedgerItems(
                         own.stream().map(Document::getId).toList(), DocumentChangeItem.Field.NOTES_LEDGER,
-                        DocumentChange.Status.APPLIED)
+                        DocumentChange.Status.APPLIED).stream()
+                // 색인 맞추기는 앞뒤가 같은 항목을 남기므로 대장이 실제로 바뀐 항목만 본다
+                .filter(item -> !Objects.equals(item.getBeforeValue(), item.getAfterValue()))
                 .forEach(item -> latest.putIfAbsent(item.getDocumentId(), item)));
         List<Map<String, Object>> rows = new ArrayList<>();
         latest.values().stream().sorted(Comparator.comparing(DocumentChangeItem::getDocumentId)).forEach(item -> {
@@ -475,8 +479,13 @@ public class CheckService {
             boolean indexed = flags(chunks, "notes_reviewed").contains("true");
             boolean stored = ledgers.contains(document.getId());
             if (indexed != stored) {
-                rows.add(mismatch(document.getId(), "NOTES_REVIEWED", String.valueOf(stored),
-                        List.of(String.valueOf(indexed))));
+                // DB에 대장이 없고 색인에만 있으면 색인 맞추기가 그 대장을 지우므로 대장 넣기를 고침으로 낸다
+                Map<String, Object> row = mismatch(document.getId(), "NOTES_REVIEWED", String.valueOf(stored),
+                        List.of(String.valueOf(indexed)));
+                if (indexed) {
+                    row.put("fix", NOTES_IMPORT);
+                }
+                rows.add(row);
                 broken.add(document.getId());
             }
         }

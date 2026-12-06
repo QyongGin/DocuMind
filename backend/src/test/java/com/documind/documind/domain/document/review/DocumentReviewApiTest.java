@@ -20,6 +20,7 @@ import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentMetadata;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse;
+import com.documind.documind.global.infra.fastapi.FastApiIndexSummaryResponse;
 import com.documind.documind.global.infra.fastapi.FastApiMetadataPatchResponse;
 import com.documind.documind.global.infra.fastapi.FastApiUploadResponse;
 import com.documind.documind.global.infra.fastapi.MetadataPatch;
@@ -142,6 +143,8 @@ class DocumentReviewApiTest {
         review = reviewRepository.save(review);
 
         when(fastApiClient.getTableContext(anyLong())).thenReturn(ReviewCandidateServiceTest.context());
+        when(fastApiClient.getIndexSummary(anyLong())).thenAnswer(invocation -> new FastApiIndexSummaryResponse(
+                invocation.getArgument(0), Map.of("documents", 3), List.of(), List.of(), false, false));
         when(fastApiClient.getDocumentTables(last.getId())).thenReturn(new FastApiDocumentTablesResponse(last.getId(),
                 List.of(new FastApiDocumentTablesResponse.Summary(1, "장학금 종류",
                         List.of(ReviewCandidateServiceTest.HEADER, "|---|---|---|"))), null));
@@ -342,6 +345,36 @@ class DocumentReviewApiTest {
         verify(fastApiClient).uploadDocument(any(Resource.class), anyString(), eq(target.getId()), metadata.capture());
         assertEquals("{\"reviewed\":{\"after\":true,\"before\":true},\"tables\":{\"1\":{\"after\":"
                 + "[\"※ 장학금은  중복하여 받을 수 없음\"],\"before\":[]}}}", metadata.getValue().notesLedgerJson());
+    }
+
+    @Test
+    @DisplayName("반영: DB에 대장이 없고 색인에만 대장 표시가 있는 문서의 주석 반영은 409 NOTES_LEDGER_NOT_IMPORTED이고, "
+            + "주석 없이 묶음과 학년도만 정한 초안은 반영된다")
+    void apply_indexOnlyLedger_returns409() throws Exception {
+        Document existing = withOriginal(save("가나대학 학사일정", "가나대학 학사 안내", 2025));
+        when(fastApiClient.getIndexSummary(existing.getId())).thenReturn(new FastApiIndexSummaryResponse(
+                existing.getId(), Map.of("documents", 3), List.of("가나대학 학사 안내"), List.of(2025), false, true));
+        String withNotes = "{\"draftVersion\":0,\"decision\":\"APPROVE\",\"groupKey\":\"가나대학 학사 안내\","
+                + "\"academicYear\":2025,\"searchable\":true,\"notes\":{\"afterReviewed\":true,"
+                + "\"beforeReviewed\":false,\"tables\":{\"1\":{\"after\":[1],\"before\":[]}}}}";
+        mockMvc.perform(put(path(existing) + "/review").header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(withNotes)).andExpect(status().isOk());
+
+        mockMvc.perform(post(path(existing) + "/review/apply").header("Authorization", bearer()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code", is("DOCUMENT_NOT_READY")))
+                .andExpect(jsonPath("$.detail.reason", is("NOTES_LEDGER_NOT_IMPORTED")));
+        verify(fastApiClient, never()).deleteDocument(existing.getId());
+        assertEquals(0, changeRepository.count());
+
+        String withoutNotes = "{\"draftVersion\":1,\"decision\":\"APPROVE\",\"groupKey\":\"가나대학 학사일정 안내\","
+                + "\"academicYear\":2025,\"searchable\":true}";
+        mockMvc.perform(put(path(existing) + "/review").header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(withoutNotes)).andExpect(status().isOk());
+        mockMvc.perform(post(path(existing) + "/review/apply").header("Authorization", bearer()))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.method", is("METADATA")));
+        assertEquals(DocumentChange.Status.APPLIED, await().getStatus());
     }
 
     @Test

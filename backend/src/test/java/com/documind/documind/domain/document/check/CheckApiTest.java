@@ -220,6 +220,49 @@ class CheckApiTest {
     }
 
     @Test
+    @DisplayName("색인에만 대장 표시가 있으면 고침은 NOTES_IMPORT다. 앞뒤가 같은 색인 맞추기 대장 항목은 마지막 대장 변경을 가리지 않는다")
+    void notesImportAndSyncItems() throws Exception {
+        Document stored = save(CALENDAR, 2026, null);
+        Document indexOnly = save(CALENDAR, 2025, null);
+        String ledger = LedgerSnapshot.of(NotesLedger.Origin.REVIEW, true, false, List.of(new LedgerSnapshot.Line(1,
+                TableNote.Side.AFTER, 1, "※ 가나대학 주석", TableNote.Source.ADMIN))).toItemJson();
+        DocumentChange review = DocumentChange.start(DocumentChange.Kind.REVIEW, DocumentChange.Method.REINDEX, "{}",
+                admin.getId());
+        review.markApplied();
+        changeRepository.save(review);
+        itemRepository.save(DocumentChangeItem.of(review.getId(), stored.getId(), DocumentChangeItem.Field.NOTES_LEDGER,
+                null, ledger, DocumentChangeItem.IndexStatus.DONE));
+        DocumentChange sync = DocumentChange.start(DocumentChange.Kind.INDEX_SYNC, DocumentChange.Method.REINDEX, "{}",
+                admin.getId());
+        sync.markApplied();
+        changeRepository.save(sync);
+        itemRepository.save(DocumentChangeItem.of(sync.getId(), stored.getId(), DocumentChangeItem.Field.NOTES_LEDGER,
+                ledger, ledger, DocumentChangeItem.IndexStatus.DONE));
+        ledgerRepository.save(NotesLedger.of(stored.getId(), true, false, NotesLedger.Origin.REVIEW, review.getId()));
+        when(fastApiClient.listDocumentChunks(anyLong())).thenAnswer(invocation -> {
+            Document document = documentRepository.findById(invocation.getArgument(0)).orElseThrow();
+            Map<String, Object> metadata = new HashMap<>();
+            metadata.put("group_key", document.getGroupKey());
+            metadata.put("academic_year", document.getAcademicYear());
+            metadata.put("notes_reviewed", true);
+            return List.of(chunk(metadata));
+        });
+
+        JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR,
+                "items", List.of("NOTES_CHANGED", "INDEX_MISMATCH")));
+
+        JsonNode notes = item(result, "NOTES_CHANGED");
+        assertEquals(1, notes.get("count").asInt());
+        assertEquals(review.getId(), notes.get("rows").get(0).get("changeId").asLong());
+        JsonNode index = item(result, "INDEX_MISMATCH");
+        assertEquals(1, index.get("count").asInt());
+        JsonNode row = index.get("rows").get(0);
+        assertEquals(indexOnly.getId(), row.get("documentId").asLong());
+        assertEquals("NOTES_REVIEWED", row.get("field").asText());
+        assertEquals("NOTES_IMPORT", row.get("fix").asText());
+    }
+
+    @Test
     @DisplayName("대표 문서가 있는 해는 같은 해 여럿이 OK다. 고른 항목만 센다")
     void primaryYearIsOk() throws Exception {
         Document a2026 = save(CALENDAR, 2026, null);
