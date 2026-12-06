@@ -13,7 +13,6 @@ export default function GuideSection({ params = {}, onNavigate }) {
   const steps = guideStepsFor(screen)
   const renderPreview = GUIDE_PREVIEWS[screen]
   const ready = Boolean(renderPreview) && steps.length > 0
-  const screenLabel = GUIDE_SCREENS.find((item) => item.id === screen)?.label ?? ''
   // 다섯 단계에 없는 화면(묶음 관리)은 칩으로 연다
   const otherScreens = GUIDE_SCREENS.filter((item) => !GUIDE_FLOW.some((step) => step.screen === item.id))
 
@@ -69,8 +68,6 @@ export default function GuideSection({ params = {}, onNavigate }) {
           </button>
         ))}
       </div>
-
-      <h2 className="guide-screen-title">{screenLabel}</h2>
 
       {ready ? (
         <>
