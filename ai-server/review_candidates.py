@@ -320,16 +320,12 @@ def _pair(a: str, b: str, prep: dict, settings: CandidateSettings) -> dict | Non
             "same_post": pa["post"] is not None and pa["post"] == pb["post"], "evidence": evidence}
 
 
-def _header_many(pair: dict, settings: CandidateSettings) -> bool:
-    h = pair["evidence"].get("header")
-    return bool(h) and h["matched_tables"] >= settings.header_many and \
-        h["matched_tables"] >= settings.header_many_share * max(h["tables_a"], h["tables_b"])
-
-
 def _is_renamed(pair: dict, settings: CandidateSettings) -> bool:
     """제목은 다른데 표 머리와 본문이 함께 겹치거나 표 머리가 많이 겹치는 짝(제목이 바뀐 같은 종류 문서일 수 있음)."""
-    s = pair["signals"]
-    return not s["title"] and s["header"] and (s["body"] or _header_many(pair, settings))
+    s, h = pair["signals"], pair["evidence"].get("header")
+    many = bool(h) and h["matched_tables"] >= max(settings.header_many,
+                                                  settings.header_many_share * max(h["tables_a"], h["tables_b"]))
+    return not s["title"] and s["header"] and (s["body"] or many)
 
 
 # ---- 묶음 안 약한 구성원 ------------------------------------------------------------------------------------
