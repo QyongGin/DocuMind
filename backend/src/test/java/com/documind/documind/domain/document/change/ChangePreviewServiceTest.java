@@ -152,6 +152,23 @@ class ChangePreviewServiceTest {
         assertTrue(json.get("gained").get(0).get("reason") == null, "얻은 표에는 까닭 칸이 없다");
     }
 
+    @Test
+    @DisplayName("검토 대기로 돌리면 묶음이 비므로 그 묶음 문서 수가 줄고, 하나만 남으면 GROUP_EMPTIED다")
+    void backToPending_leavesGroup() {
+        Document y2026 = save(GROUP, 2026);
+        Document y2025 = save(GROUP, 2025);
+
+        ChangePreview preview = previewService.preview(List.of(ChangeTarget.of(y2025.getId())
+                .reviewStatus(DocumentReviewStatus.PENDING)));
+
+        assertEquals(List.of(new ChangePreview.Group(GROUP, 2, 1)), preview.groups());
+        assertEquals(List.of(y2026.getId(), y2025.getId()),
+                preview.lost().stream().map(ChangePreview.Table::documentId).toList());
+        assertEquals(Reason.NO_GROUP, preview.lost().get(1).reason());
+        assertTrue(preview.warnings().stream()
+                .anyMatch(warning -> warning.code() == ChangePreview.WarningCode.GROUP_EMPTIED));
+    }
+
     private Document save(String groupKey, Integer academicYear) {
         Document doc = Document.create(admin, null, "f.pdf", "가나대학 문서", 10L, "application/pdf",
                 new DocumentSource(null, null, null, academicYear), null);

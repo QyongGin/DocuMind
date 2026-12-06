@@ -174,6 +174,27 @@ class DocumentRevertTest {
     }
 
     @Test
+    @DisplayName("되돌리기 명령은 문서를 잠근 뒤 다시 본다: 그 사이 새 반영이 끼었거나 이미 되돌렸으면 막는다")
+    void revertCommand_recheckedUnderLock() {
+        Document doc = save("2026 장학금", "가나대학 옛 묶음", 2026);
+        Long first = applied(ChangeTarget.of(doc.getId()).groupKey(GROUP));
+        Long second = applied(ChangeTarget.of(doc.getId()).yearPrimary(true));
+        ChangeCommand stale = ChangeCommand.of(Kind.REVERT, "{}", admin.getId(),
+                List.of(ChangeTarget.of(doc.getId()).groupKey("가나대학 옛 묶음"))).reverting(first);
+
+        CustomException notLatest = assertThrows(CustomException.class, () -> changeService.apply(stale));
+        assertEquals(ErrorCode.CHANGE_NOT_LATEST, notLatest.getErrorCode());
+        assertEquals(second, notLatest.getDetail().get("blockingChangeId"));
+
+        await(changeService.revert(second, admin.getId()).changeId());
+        ChangeCommand twice = ChangeCommand.of(Kind.REVERT, "{}", admin.getId(),
+                List.of(ChangeTarget.of(doc.getId()).yearPrimary(false))).reverting(second);
+        CustomException reverted = assertThrows(CustomException.class, () -> changeService.apply(twice));
+        assertEquals(ErrorCode.CHANGE_NOT_REVERTIBLE, reverted.getErrorCode());
+        assertEquals(GROUP, reload(doc).getGroupKey());
+    }
+
+    @Test
     @DisplayName("승인 반영을 되돌리면 검색 제외로 다시 색인하고 검토 대기, 묶음 없음이 되며 검토가 다시 열린다")
     void revert_approvalBackToPending() {
         Document doc = save("2026 장학금", null, 2026);
