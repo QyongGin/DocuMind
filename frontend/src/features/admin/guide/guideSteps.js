@@ -1,12 +1,23 @@
 // 화면마다 번호 설명(관리자 문서 등록 기능 명세 9-5절). id는 그 화면 컴포넌트의 data-guide 값이다.
-// 제목은 2~5낱말, 설명은 동사로 시작하는 해요체 한 줄. 번호는 목록 순서로 매긴다.
-// 검토, 표 주석, 묶음 관리 화면의 설명은 그 화면이 생긴 뒤 채운다.
+// 제목은 2~5낱말, 설명은 해요체 한 줄. 번호는 목록 순서로 매긴다.
+// 검토 화면은 탭마다 따로 안내한다(review: 머리와 「묶음과 학년도」 탭, notes: 「표 주석」 탭, checks: 「검사」 탭).
 
 export const GUIDE_SCREENS = [
   { id: 'documents', label: '문서 관리' },
-  { id: 'review', label: '검토' },
+  { id: 'review', label: '묶음과 학년도' },
   { id: 'notes', label: '표 주석' },
+  { id: 'checks', label: '검사' },
   { id: 'groups', label: '묶음 관리' },
+  { id: 'preview', label: '미리 보기' },
+]
+
+// 안내 섹션 맨 위 다섯 단계: 처음 온 관리자가 이 순서로 문서 하나를 끝까지 반영한다. 누르면 그 화면 안내로 간다
+export const GUIDE_FLOW = [
+  { screen: 'documents', title: '문서 올리기', body: '파일을 올리면 검토 대기가 돼요.' },
+  { screen: 'review', title: '추천 보기', body: '「검토하기」로 열어 묶음과 학년도 추천을 봐요.' },
+  { screen: 'notes', title: '표 주석 고치기', body: '표 아래 줄을 눌러 주석을 골라요.' },
+  { screen: 'preview', title: '반영하기', body: '「반영」을 눌러 해 탭 증감을 보고 반영해요.' },
+  { screen: 'checks', title: '검사하기', body: '「검사하기」로 남은 문제를 세요.' },
 ]
 
 export const GUIDE_STEPS = {
@@ -26,6 +37,8 @@ export const GUIDE_STEPS = {
     { id: 'grp-4', title: '학년도', body: '추천 칩을 누르거나 직접 써요.' },
     { id: 'grp-5', title: '대표 문서', body: '같은 해 문서가 둘이면 해 탭에 쓸 문서를 골라요.' },
     { id: 'grp-6', title: '검색에 넣기', body: '끄면 표 조회만 되고 답의 근거로는 안 써요.' },
+  ],
+  checks: [
     { id: 'chk-1', title: '검사 범위', body: '이 문서, 이 묶음, 전체 가운데 골라요.' },
     { id: 'chk-2', title: '검사 항목', body: '셀 항목만 남기고 체크를 풀어요.' },
     { id: 'chk-3', title: '검사하기', body: '눌러서 세고, 고친 뒤 다시 검사해요.' },
@@ -42,6 +55,12 @@ export const GUIDE_STEPS = {
     { id: 'grpm-4', title: '해마다 문서', body: '같은 해 문서가 여럿이면 「대표」를 골라요.' },
     { id: 'grpm-5', title: '묶음 작업', body: '문서를 골라 옮기고 나누고 학년도를 고쳐요.' },
     { id: 'grpm-6', title: '최근 반영', body: '「되돌리기」로 직전 상태로 돌아가요.' },
+  ],
+  preview: [
+    { id: 'prv-1', title: '해 탭 증감', body: '반영하면 해 탭이 몇 개 생기고 사라지는지 봐요.' },
+    { id: 'prv-2', title: '경고', body: '같은 해 문서가 여럿이면 대표 문서부터 골라요.' },
+    { id: 'prv-3', title: '생기고 사라지는 표', body: '어느 문서의 어느 표가 바뀌는지 확인해요.' },
+    { id: 'prv-4', title: '반영하기', body: '눌러 반영하고, 잘못되면 최근 반영에서 되돌려요.' },
   ],
 }
 

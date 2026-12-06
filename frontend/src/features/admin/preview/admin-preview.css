@@ -181,6 +181,15 @@
   font-size: 14px;
 }
 
+.preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
 .preview-lost {
   margin-right: auto;
   color: var(--danger);

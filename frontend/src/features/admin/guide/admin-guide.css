@@ -9,10 +9,98 @@
   min-width: 0;
 }
 
+/* 맨 위 다섯 단계 */
+.guide-flow {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 1024px) {
+  .guide-flow {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.guide-flow li {
+  min-width: 0;
+}
+
+.admin-guide .guide-flow__step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  color: var(--ink);
+  background: #ffffff;
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.admin-guide .guide-flow__step:hover:not(:disabled) {
+  border-color: var(--action-blue);
+  color: var(--ink);
+  background: #ffffff;
+}
+
+.admin-guide .guide-flow__step--active,
+.admin-guide .guide-flow__step--active:hover:not(:disabled) {
+  border-color: var(--action-blue);
+  background: var(--action-blue-soft);
+}
+
+.guide-flow__number {
+  flex: none;
+  color: var(--action-blue);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.guide-flow__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.guide-flow__text strong {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.guide-flow__text span {
+  color: var(--ink-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .guide-screens {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+
+.guide-screens__label {
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+
+.guide-screen-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
 }
 
 .guide-chip {
