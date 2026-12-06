@@ -44,6 +44,27 @@ public enum ErrorCode {
     // AI 서버가 422로 거절한 문서(암호·배포용 HWP 등). 메시지는 AI 서버가 준 이유로 바꿔 쓴다
     DOCUMENT_UNREADABLE(HttpStatus.UNPROCESSABLE_ENTITY, "문서 내용을 읽을 수 없습니다."),
 
+    // 관리자 문서 검토(#345). 문구는 관리자 화면에 그대로 보인다
+    REVIEW_NOT_FOUND(HttpStatus.NOT_FOUND, "검토를 찾을 수 없어요."),
+    // 초안 판 번호(draftVersion)가 저장된 값과 다르다(관리자 둘이 같은 문서를 고친 경우)
+    REVIEW_DRAFT_STALE(HttpStatus.CONFLICT, "다른 사람이 먼저 고쳤어요. 새로 불러와 주세요."),
+    REVIEW_NOT_DECIDED(HttpStatus.CONFLICT, "승인한 검토만 반영할 수 있어요."),
+    // 어느 칸이 틀렸는지는 메시지(error.detail)에 적는다
+    REVIEW_INVALID(HttpStatus.BAD_REQUEST, "검토 값이 올바르지 않아요."),
+    CANDIDATES_RUNNING(HttpStatus.CONFLICT, "후보를 만들고 있어요."),
+    DOCUMENT_NOT_READY(HttpStatus.CONFLICT, "문서 처리가 끝난 뒤에 할 수 있어요."),
+    ORIGINAL_FILE_MISSING(HttpStatus.CONFLICT, "원본이 서버에 없어 다시 색인할 수 없어요."),
+    ORIGINAL_FILE_MISMATCH(HttpStatus.BAD_REQUEST, "올린 파일이 이 문서의 원본과 달라요."),
+    GROUP_NOT_FOUND(HttpStatus.NOT_FOUND, "묶음을 찾을 수 없어요."),
+    GROUP_CHANGE_INVALID(HttpStatus.BAD_REQUEST, "묶음 작업 값이 올바르지 않아요."),
+    CHANGE_NOT_FOUND(HttpStatus.NOT_FOUND, "반영 기록을 찾을 수 없어요."),
+    CHANGE_IN_PROGRESS(HttpStatus.CONFLICT, "이 문서는 반영 중이에요."),
+    // 되돌리려는 반영 뒤에 같은 문서를 건드린 반영이 있다
+    CHANGE_NOT_LATEST(HttpStatus.CONFLICT, "더 최근 반영이 있어 되돌릴 수 없어요."),
+    CHANGE_NOT_REVERTIBLE(HttpStatus.CONFLICT, "되돌릴 수 없는 기록이에요."),
+    CHECK_NOT_FOUND(HttpStatus.NOT_FOUND, "검사 기록을 찾을 수 없어요."),
+    NOTES_LEDGER_INVALID(HttpStatus.BAD_REQUEST, "주석 대장 모양이 올바르지 않아요."),
+
     // 카테고리
     CATEGORY_NOT_FOUND(HttpStatus.NOT_FOUND, "카테고리를 찾을 수 없습니다."),
     CATEGORY_ALREADY_EXISTS(HttpStatus.CONFLICT, "이미 존재하는 카테고리 이름입니다."),

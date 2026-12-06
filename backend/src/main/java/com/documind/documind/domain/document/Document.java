@@ -2,10 +2,13 @@ package com.documind.documind.domain.document;
 
 import com.documind.documind.domain.auth.User;
 import com.documind.documind.domain.category.Category;
+import com.documind.documind.global.exception.CustomException;
+import com.documind.documind.global.exception.ErrorCode;
 import jakarta.persistence.*;
 import lombok.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 /**
  * 업로드된 문서 메타데이터와 처리 상태를 저장하는 Entity이다.
@@ -18,6 +21,8 @@ import java.time.LocalDateTime;
 // 기본 생성자 자동 생성, PROTECTED로 설정해 외부에서 직접 new Document() 못하게 막음
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Document {
+
+    private static final int MAX_STORED_FILE_PATH_LENGTH = 500;
 
     // PK 지정
     @Id
@@ -121,6 +126,23 @@ public class Document {
     // 검색 제외 문서(#299): 표 조회만 되고 답의 근거로 검색되지 않는다
     @Column(nullable = false)
     private boolean searchExcluded;
+
+    // 관리자 검토 상태(#345). 검토를 거치지 않은 문서는 null
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private DocumentReviewStatus reviewStatus;
+
+    // 원본 파일 보관 위치(보관 폴더 기준 상대 경로 {documentId}/{fileName}). 서버에 원본이 없으면 null
+    @Column(length = 500)
+    private String storedFilePath;
+
+    // 한 묶음 한 학년도의 대표 문서(해 탭에 쓸 문서). DB 생성 칸 유일 색인 uk_documents_year_primary_slot이 받친다
+    @Column(nullable = false)
+    private boolean yearPrimary;
+
+    // 마지막 색인에서 원문에서 찾지 못한 주석 대장 줄 수. 대장 없이 색인했으면 null
+    @Column
+    private Integer notesLedgerMissing;
 
     // 문서 자동 요약 결과. 고도화 단계에서 사용하므로 현재는 NULL 유지
     @Column(columnDefinition = "TEXT")
@@ -235,12 +257,140 @@ public class Document {
     }
 
     /**
-     * 묶음 값을 바꾼다. 이미 올린 문서를 대장으로 채울 때 쓴다.
+     * 묶음 값을 바꾼다. 값이 바뀌면 대표 표시가 꺼진다(다른 묶음의 대표가 될 수 없다).
      *
-     * @param groupKey 묶음 값. null이면 묶음에서 뺀다
+     * @param groupKey 묶음 값. null이나 빈 글이면 묶음에서 뺀다
      */
     public void changeGroupKey(String groupKey) {
-        this.groupKey = new DocumentEdition(groupKey, searchExcluded).groupKey();
+        String changed = new DocumentEdition(groupKey, searchExcluded).groupKey();
+        if (!Objects.equals(this.groupKey, changed)) {
+            this.yearPrimary = false;
+        }
+        this.groupKey = changed;
+    }
+
+    /**
+     * 학년도를 바꾼다. 값이 바뀌면 대표 표시가 꺼진다(다른 해의 대표가 될 수 없다).
+     *
+     * @param academicYear 학년도. null이면 비운다
+     * @throws CustomException 학년도 범위를 벗어나면 INVALID_DOCUMENT_SOURCE
+     */
+    public void changeAcademicYear(Integer academicYear) {
+        Integer changed = new DocumentSource(null, null, null, academicYear).academicYear();
+        if (!Objects.equals(this.academicYear, changed)) {
+            this.yearPrimary = false;
+        }
+        this.academicYear = changed;
+    }
+
+    /**
+     * 이 문서를 그 묶음, 그 학년도의 대표 문서로 표시한다. 같은 해의 다른 대표를 끄는 일은 부르는 쪽이 한다.
+     *
+     * @throws CustomException 묶음이나 학년도가 없으면 GROUP_CHANGE_INVALID
+     */
+    public void choosePrimary() {
+        if (groupKey == null || academicYear == null) {
+            throw new CustomException(ErrorCode.GROUP_CHANGE_INVALID, "묶음과 학년도가 있는 문서만 대표 문서로 고를 수 있어요.");
+        }
+        this.yearPrimary = true;
+    }
+
+    /**
+     * 대표 표시를 끈다.
+     */
+    public void clearPrimary() {
+        this.yearPrimary = false;
+    }
+
+    /**
+     * 검색 제외 여부를 바꾼다. 색인을 다시 만드는 반영에서만 부른다.
+     *
+     * @param searchExcluded 참이면 표 조회만 되고 검색에 안 나온다
+     */
+    public void changeSearchExcluded(boolean searchExcluded) {
+        this.searchExcluded = searchExcluded;
+    }
+
+    /**
+     * 검토 대기로 둔다(화면 업로드, 승인 반영 되돌리기). 검색 제외가 되고, 묶음 값을 비워 해 탭에 끼지 않게 한다.
+     * 학년도는 그대로 둔다.
+     */
+    public void markPendingReview() {
+        this.reviewStatus = DocumentReviewStatus.PENDING;
+        this.searchExcluded = true;
+        this.groupKey = null;
+        this.yearPrimary = false;
+    }
+
+    /**
+     * 승인 반영이 성공했을 때 승인됨으로 둔다. 검토 대기 문서와 검토를 거치지 않은 문서(null)만 된다.
+     *
+     * @throws CustomException 승인 안 함 문서면 REVIEW_NOT_DECIDED(검토를 다시 열어야 함)
+     */
+    public void approveReview() {
+        if (reviewStatus == DocumentReviewStatus.REJECTED) {
+            throw new CustomException(ErrorCode.REVIEW_NOT_DECIDED, "승인 안 함 문서는 검토를 다시 연 뒤 승인할 수 있어요.");
+        }
+        this.reviewStatus = DocumentReviewStatus.APPROVED;
+    }
+
+    /**
+     * 검토 대기 문서를 승인 안 함으로 둔다. 검색 제외로 남는다.
+     *
+     * @throws CustomException 검토 대기가 아니면 REVIEW_INVALID
+     */
+    public void rejectReview() {
+        requireReviewStatus(DocumentReviewStatus.PENDING);
+        this.reviewStatus = DocumentReviewStatus.REJECTED;
+        this.searchExcluded = true;
+    }
+
+    /**
+     * 승인 안 함 문서의 검토를 다시 연다(검토 대기).
+     *
+     * @throws CustomException 승인 안 함이 아니면 REVIEW_INVALID
+     */
+    public void reopenReview() {
+        requireReviewStatus(DocumentReviewStatus.REJECTED);
+        this.reviewStatus = DocumentReviewStatus.PENDING;
+    }
+
+    /**
+     * 원본 파일 보관 위치를 기록한다.
+     *
+     * @param storedFilePath 보관 폴더 기준 상대 경로. 앞뒤 공백은 뺀다
+     * @throws IllegalArgumentException 빈 글이거나 500자를 넘으면
+     */
+    public void storeOriginal(String storedFilePath) {
+        String path = storedFilePath == null ? "" : storedFilePath.trim();
+        if (path.isEmpty() || path.length() > MAX_STORED_FILE_PATH_LENGTH) {
+            throw new IllegalArgumentException("원본 위치는 1~" + MAX_STORED_FILE_PATH_LENGTH + "자여야 합니다.");
+        }
+        this.storedFilePath = path;
+    }
+
+    /**
+     * 서버에 원본 파일이 있는지.
+     *
+     * @return 원본 위치가 기록되어 있으면 참
+     */
+    public boolean hasStoredFile() {
+        return storedFilePath != null;
+    }
+
+    /**
+     * 마지막 색인에서 원문에서 찾지 못한 주석 대장 줄 수를 기록한다.
+     *
+     * @param notesLedgerMissing AI 서버 응답의 notes_ledger_missing. 대장 없이 색인했으면 null
+     */
+    public void recordNotesLedgerMissing(Integer notesLedgerMissing) {
+        this.notesLedgerMissing = notesLedgerMissing;
+    }
+
+    private void requireReviewStatus(DocumentReviewStatus expected) {
+        if (reviewStatus != expected) {
+            throw new CustomException(ErrorCode.REVIEW_INVALID, "검토 상태가 " + expected + "인 문서만 할 수 있어요.");
+        }
     }
 
     /**
