@@ -1,9 +1,10 @@
-// 「안내」 섹션(명세 9-5절): 화면 고르기 칩 → 실제 컴포넌트를 예시 데이터로 그린 틀 → 번호 설명 목록.
+// 「안내」 섹션(명세 9-5절): 맨 위 다섯 단계(올리기 → 추천 → 고치기 → 반영 → 검사)와 그 밖의 화면 칩 →
+// 실제 컴포넌트를 예시 데이터로 그린 틀 → 번호 설명 목록.
 // 번호 설명을 누르면 그 테두리로 스크롤하고 테두리를 굵게 한다.
 import { useState } from 'react'
 import { GuideFrame } from './GuideFrame.jsx'
 import { GUIDE_PREVIEWS } from './guidePreviews.jsx'
-import { GUIDE_SCREENS, guideStepsFor } from './guideSteps.js'
+import { GUIDE_FLOW, GUIDE_SCREENS, guideStepsFor } from './guideSteps.js'
 import './admin-guide.css'
 
 export default function GuideSection({ params = {}, onNavigate }) {
@@ -12,6 +13,8 @@ export default function GuideSection({ params = {}, onNavigate }) {
   const steps = guideStepsFor(screen)
   const renderPreview = GUIDE_PREVIEWS[screen]
   const ready = Boolean(renderPreview) && steps.length > 0
+  // 다섯 단계에 없는 화면(묶음 관리)은 칩으로 연다
+  const otherScreens = GUIDE_SCREENS.filter((item) => !GUIDE_FLOW.some((step) => step.screen === item.id))
 
   const selectScreen = (id) => {
     setActiveId(null)
@@ -32,8 +35,28 @@ export default function GuideSection({ params = {}, onNavigate }) {
         </div>
       </div>
 
-      <div className="guide-screens" role="group" aria-label="안내할 화면">
-        {GUIDE_SCREENS.map((item) => (
+      <ol className="guide-flow" aria-label="처음 하는 순서">
+        {GUIDE_FLOW.map((step, index) => (
+          <li key={step.screen}>
+            <button
+              type="button"
+              className={step.screen === screen ? 'guide-flow__step guide-flow__step--active' : 'guide-flow__step'}
+              aria-current={step.screen === screen ? 'step' : undefined}
+              onClick={() => selectScreen(step.screen)}
+            >
+              <span className="guide-flow__number" aria-hidden="true">{index + 1}</span>
+              <span className="guide-flow__text">
+                <strong>{step.title}</strong>
+                <span>{step.body}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      <div className="guide-screens" role="group" aria-label="그 밖의 화면">
+        <span className="guide-screens__label">그 밖에</span>
+        {otherScreens.map((item) => (
           <button
             key={item.id}
             type="button"

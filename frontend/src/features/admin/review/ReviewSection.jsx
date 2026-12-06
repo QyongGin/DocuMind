@@ -444,6 +444,7 @@ function ReviewScreen({ documentId, onNavigate }) {
       )}
       <FirstVisitGuide screen="review" rootRef={rootRef} ready={load.status === 'done'} />
       {tab === 'notes' && <FirstVisitGuide screen="notes" rootRef={rootRef} ready={load.status === 'done' && tables.length > 0} />}
+      {tab === 'checks' && <FirstVisitGuide screen="checks" rootRef={rootRef} ready={load.status === 'done'} />}
     </div>
   )
 }

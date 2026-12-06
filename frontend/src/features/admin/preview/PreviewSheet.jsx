@@ -87,7 +87,7 @@ export function PreviewSheet({
   const showResult = preview != null && (canApply || status === 'applying')
 
   const footer = (
-    <>
+    <div className="preview-actions" data-guide="prv-4">
       {summary.lostLabel && canApply && <span className="preview-lost">{summary.lostLabel}</span>}
       <button type="button" className="sheet-button" onClick={onClose} disabled={status === 'applying'}>
         닫기
@@ -101,7 +101,7 @@ export function PreviewSheet({
           {status === 'applying' ? '반영하는 중' : status === 'failed' ? '다시 반영하기' : '반영하기'}
         </button>
       )}
-    </>
+    </div>
   )
 
   return (
@@ -117,16 +117,18 @@ export function PreviewSheet({
       {status === 'error' && <p className="sheet-state sheet-state--error" role="alert">{errorText}</p>}
       {showResult ? (
         <div className="preview-result" aria-busy={busy}>
-          <p className={summary.net < 0 ? 'preview-net preview-net--down' : 'preview-net'}>{summary.netLabel}</p>
+          <p className={summary.net < 0 ? 'preview-net preview-net--down' : 'preview-net'} data-guide="prv-1">{summary.netLabel}</p>
           {summary.warnings.length > 0 && (
-            <ul className="preview-warnings">
+            <ul className="preview-warnings" data-guide="prv-2">
               {summary.warnings.map((text, index) => <li key={index}>{text}</li>)}
             </ul>
           )}
+          <div className="preview-lists" data-guide="prv-3">
           <h3>생기는 표 {summary.gainedCount}</h3>
           {summary.gainedCount > 0 ? <TableItems items={preview.gained} documentNames={documentNames} /> : <p className="preview-none">없어요</p>}
           <h3>사라지는 표 {summary.lostCount}</h3>
           {summary.lostCount > 0 ? <TableItems items={preview.lost} documentNames={documentNames} /> : <p className="preview-none">없어요</p>}
+          </div>
         </div>
       ) : null}
       {status === 'applying' && <p className="sheet-state" role="status">{progressText || '반영하는 중이에요.'}</p>}
