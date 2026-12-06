@@ -19,7 +19,7 @@ export const GUIDE_STEPS = {
   ],
   review: [
     { id: 'rev-1', title: '반영과 저장', body: '고친 값은 저절로 저장되고 「반영」은 미리 보기를 거쳐요.' },
-    { id: 'rev-2', title: '검토 탭', body: '묶음과 학년도, 검사를 탭으로 오가요.' },
+    { id: 'rev-2', title: '검토 탭', body: '묶음과 학년도, 표 주석, 검사를 탭으로 오가요.' },
     { id: 'grp-1', title: '묶음 고르기', body: '추천 묶음을 고르거나 새 묶음, 묶음 없음을 골라요.' },
     { id: 'grp-2', title: '같이 묶을 문서', body: '체크한 문서가 이 문서와 같은 묶음이 돼요.' },
     { id: 'grp-3', title: '문서 찾아 넣기', body: '추천에 없는 문서를 이름으로 찾아 넣어요.' },
@@ -31,7 +31,10 @@ export const GUIDE_STEPS = {
     { id: 'chk-3', title: '검사하기', body: '눌러서 세고, 고친 뒤 다시 검사해요.' },
     { id: 'chk-4', title: '검사 결과', body: '건수를 펼쳐 고칠 문서나 묶음으로 가요.' },
   ],
-  notes: [],
+  notes: [
+    { id: 'note-1', title: '확인한 표 수', body: '「지난 판 대장 받기」로 지난 해 주석을 한 번에 받아요.' },
+    { id: 'note-2', title: '줄 눌러 고르기', body: '누르면 주석과 아님이 바뀌고, 범위 손잡이를 끌어 넓히거나 좁혀요.' },
+  ],
   groups: [
     { id: 'grpm-1', title: '같은 해 여럿', body: '「먼저 보기」로 해 탭이 안 뜨는 묶음부터 봐요.' },
     { id: 'grpm-2', title: '묶음 찾기', body: '이름으로 찾고 칩을 눌러 걸러요.' },
