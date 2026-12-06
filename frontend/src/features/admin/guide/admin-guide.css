@@ -1,0 +1,227 @@
+/* 안내 섹션과 처음 안내 덧그림(명세 9-5, 9-6절). 빨강만 새로 두고 나머지는 관리자 화면 변수를 쓴다. */
+
+:root {
+  --guide-red: #f04452;
+}
+
+.admin-guide {
+  color-scheme: light;
+  min-width: 0;
+}
+
+.guide-screens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.guide-chip {
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 9999px;
+  color: var(--ink-muted);
+  background: #ffffff;
+  font-size: 14px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.guide-chip--active {
+  border-color: var(--action-blue);
+  color: var(--action-blue);
+  background: var(--action-blue-soft);
+}
+
+/* 틀: 안의 화면은 누를 수 없고, 테두리는 틀 기준 절대 위치 */
+.guide-frame {
+  position: relative;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: #ffffff;
+}
+
+.guide-frame__screen {
+  min-width: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.guide-box {
+  position: absolute;
+  border: 2px solid var(--guide-red);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.guide-box--active {
+  border-width: 4px;
+}
+
+.guide-box--fixed {
+  position: fixed;
+  z-index: 61;
+}
+
+.guide-box__number {
+  position: absolute;
+  top: -12px;
+  left: -12px;
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  color: #ffffff;
+  background: var(--guide-red);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 번호 설명 목록 */
+.guide-steps {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.guide-step:hover,
+.guide-step--active {
+  background: var(--page);
+}
+
+.guide-step__number {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: #ffffff;
+  background: var(--guide-red);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.guide-step__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.guide-step__text strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.guide-step__text span {
+  color: var(--ink-muted);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.guide-empty {
+  margin: 0;
+  padding: 32px 0;
+  color: var(--ink-muted);
+  font-size: 15px;
+  text-align: center;
+}
+
+/* 처음 안내 덧그림 */
+.guide-overlay {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.28);
+}
+
+.guide-bubble {
+  position: fixed;
+  z-index: 62;
+  right: 24px;
+  bottom: 24px;
+  display: grid;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  color: var(--ink);
+  background: #ffffff;
+}
+
+.guide-bubble h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.guide-bubble p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 15px;
+}
+
+.guide-bubble .guide-bubble__count {
+  color: var(--guide-red);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.guide-bubble__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.guide-button {
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid var(--hairline);
+  border-radius: 9999px;
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guide-button--primary {
+  border-color: var(--action-blue);
+  color: #ffffff;
+  background: var(--action-blue);
+}
+
+@media (max-width: 640px) {
+  .guide-frame {
+    padding: 8px;
+  }
+
+  .guide-bubble {
+    right: 16px;
+    bottom: 16px;
+  }
+}

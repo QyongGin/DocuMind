@@ -48,19 +48,46 @@ public class DocumentProcessingService {
             FastApiDocumentMetadata metadata,
             long processingStartNanos
     ) {
+        processQuietly(tempFilePath, originalFilename, documentId, metadata, processingStartNanos, true);
+    }
+
+    /**
+     * 보관한 원본 파일로 문서 색인을 백그라운드 스레드에서 수행한다(#349). 처리 뒤에도 파일을 지우지 않는다.
+     *
+     * @param storedFilePath       보관 폴더의 원본 파일 경로
+     * @param originalFilename     FastAPI multipart filename으로 전달할 원본 파일명
+     * @param documentId           MySQL documents PK
+     * @param metadata             청크마다 넣을 문서 메타데이터
+     * @param processingStartNanos 업로드 요청을 받은 시점의 nano time
+     */
+    @Async("documentProcessingExecutor")
+    public void processStoredAsync(
+            Path storedFilePath,
+            String originalFilename,
+            Long documentId,
+            FastApiDocumentMetadata metadata,
+            long processingStartNanos
+    ) {
+        processQuietly(storedFilePath, originalFilename, documentId, metadata, processingStartNanos, false);
+    }
+
+    private void processQuietly(Path filePath, String originalFilename, Long documentId,
+                                FastApiDocumentMetadata metadata, long processingStartNanos, boolean deleteAfter) {
         try {
-            process(tempFilePath, originalFilename, documentId, metadata, processingStartNanos);
+            process(filePath, originalFilename, documentId, metadata, processingStartNanos, deleteAfter);
         } catch (RuntimeException ignored) {
             // 실패 상태와 상세 로그는 process()에서 이미 기록한다.
         }
     }
 
+    // deleteAfter: 임시 파일이면 참(처리 뒤 지움), 보관한 원본이면 거짓(다시 색인에 씀)
     private FastApiUploadResponse process(
             Path tempFilePath,
             String originalFilename,
             Long documentId,
             FastApiDocumentMetadata metadata,
-            long processingStartNanos
+            long processingStartNanos,
+            boolean deleteAfter
     ) {
         try {
             FastApiUploadResponse response = fastApiClient.uploadDocument(
@@ -83,7 +110,9 @@ public class DocumentProcessingService {
             log.warn("문서 색인 처리 실패. documentId={}", documentId, e);
             throw e;
         } finally {
-            deleteTempFile(tempFilePath, documentId);
+            if (deleteAfter) {
+                deleteTempFile(tempFilePath, documentId);
+            }
         }
     }
 
