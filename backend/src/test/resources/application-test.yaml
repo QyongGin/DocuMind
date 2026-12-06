@@ -26,3 +26,7 @@ jwt:
   secret: test-jwt-secret-key-for-documind-32bytes
   access-token-expiration: 24h
   refresh-token-expiration: 7d
+
+document:
+  storage:
+    dir: ${java.io.tmpdir}/documind-test-documents

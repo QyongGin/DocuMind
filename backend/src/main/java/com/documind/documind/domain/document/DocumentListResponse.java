@@ -1,5 +1,6 @@
 package com.documind.documind.domain.document;
 
+import com.documind.documind.domain.document.change.DocumentChange;
 import lombok.Builder;
 import lombok.Getter;
 
@@ -13,6 +14,9 @@ import java.time.LocalDateTime;
 @Getter
 @Builder
 public class DocumentListResponse {
+
+    private static final String NOTES_LEDGER_REVIEWED = "REVIEWED";
+    private static final String NOTES_LEDGER_NONE = "NONE";
 
     private Long id;
     private String originalName;
@@ -37,10 +41,39 @@ public class DocumentListResponse {
     private LocalDate sourcePostedAt;
     /** 학년도. 없으면 null */
     private Integer academicYear;
+    /** 관리자 검토 상태. 검토를 거치지 않은 문서는 null */
+    private DocumentReviewStatus reviewStatus;
+    /** 문서 묶음 값. 묶음이 없거나 검토 대기면 null */
+    private String groupKey;
+    /** 검색 제외 문서인지 */
+    private boolean searchExcluded;
+    /** 그 묶음, 그 학년도의 대표 문서인지 */
+    private boolean yearPrimary;
+    /** 서버에 원본 파일이 있는지 */
+    private boolean hasStoredFile;
+    /** 반영된 주석 대장이 있으면 "REVIEWED", 없으면 "NONE" */
+    private String notesLedger;
+    /** 마지막 색인에서 찾지 못한 대장 줄 수. 대장 없이 색인했으면 null */
+    private Integer notesLedgerMissing;
+    /** 그 문서를 건드린 가장 최근 반영의 상태. 없으면 null */
+    private DocumentChange.Status lastChangeStatus;
     private LocalDateTime createdAt;
 
-    /** Document Entity를 DTO로 변환한다. */
+    /** Document Entity를 DTO로 변환한다. 대장과 반영 기록은 없는 것으로 둔다. */
     public static DocumentListResponse from(Document document) {
+        return from(document, false, null);
+    }
+
+    /**
+     * Document Entity와 따로 모아 읽은 대장 여부, 최근 반영 상태로 DTO를 만든다.
+     *
+     * @param document         문서
+     * @param hasNotesLedger   반영된 주석 대장(notes_ledgers 행)이 있는지
+     * @param lastChangeStatus 가장 최근 반영의 상태. 없으면 null
+     * @return 목록 한 줄
+     */
+    public static DocumentListResponse from(Document document, boolean hasNotesLedger,
+                                            DocumentChange.Status lastChangeStatus) {
         return DocumentListResponse.builder()
                 .id(document.getId())
                 .originalName(document.getOriginalName())
@@ -56,6 +89,14 @@ public class DocumentListResponse {
                 .sourceUrl(document.getSourceUrl())
                 .sourcePostedAt(document.getSourcePostedAt())
                 .academicYear(document.getAcademicYear())
+                .reviewStatus(document.getReviewStatus())
+                .groupKey(document.getGroupKey())
+                .searchExcluded(document.isSearchExcluded())
+                .yearPrimary(document.isYearPrimary())
+                .hasStoredFile(document.hasStoredFile())
+                .notesLedger(hasNotesLedger ? NOTES_LEDGER_REVIEWED : NOTES_LEDGER_NONE)
+                .notesLedgerMissing(document.getNotesLedgerMissing())
+                .lastChangeStatus(lastChangeStatus)
                 .createdAt(document.getCreatedAt())
                 .build();
     }

@@ -58,6 +58,11 @@ chat:
     # 지난 처리 기록을 지우는 시각(초 분 시 일 월 요일). 기본 매일 04:30
     cleanup-cron: ${CHAT_TRACE_CLEANUP_CRON:0 30 4 * * *}
 
+document:
+  storage:
+    # 관리자가 올린 원본 파일 보관 폴더(다시 색인에 씀). 운영 컨테이너는 볼륨 document_files를 이 자리에 붙인다
+    dir: ${DOCUMENT_STORAGE_DIR:/data/documents}
+
 jwt:
   # HS256 최소 256bit(32자 이상) 필요. 기본값 없이 환경변수로만 주입한다.
   secret: ${JWT_SECRET}
