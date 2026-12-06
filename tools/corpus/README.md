@@ -107,6 +107,13 @@ cd tools/corpus
 .venv/bin/python -m corpus groups --base-url http://<챗봇 화면 주소> --set service
 ```
 
+주석 대장 파일을 DB로 넣기(다시 색인하지 않는다. 열쇠가 backend 문서 번호인 대장 JSON을 200문서씩 보내고, 이미 있는 대장은 덮어써서 두 번 넣어도 결과가 같다). 넣은 주석과 범례 줄 수가 파일에서 센 수와 다르거나 살아 있는 문서가 없는 번호가 있으면 종료 코드 1이다. 비밀번호는 실행 때 묻고, 환경값 `DOCUMIND_ADMIN_TOKEN`이 있으면 로그인 대신 그 토큰을 쓴다.
+
+```bash
+.venv/bin/python -m corpus notes --ledger <대장 JSON 경로> --base-url http://<챗봇 화면 주소> --dry-run
+.venv/bin/python -m corpus notes --ledger <대장 JSON 경로> --base-url http://<챗봇 화면 주소>
+```
+
 결과 확인:
 
 ```bash
