@@ -165,7 +165,8 @@ public class ChangePreviewService {
                     .forEach(c -> warnings.add(new ChangePreview.Warning(ChangePreview.WarningCode.YEAR_MISSING,
                             groupKey, null, c.documentId(),
                             "문서 " + c.documentId() + "에 학년도가 없어 해 탭에 들지 않아요.")));
-            if (documentsAfter == 1) {
+            // 둘 이상이던 묶음이 하나로 줄 때만. 새 묶음(0→1)과 원래 하나이던 묶음은 해 탭이 생기거나 사라지지 않는다
+            if (documentsBefore >= 2 && documentsAfter == 1) {
                 warnings.add(new ChangePreview.Warning(ChangePreview.WarningCode.GROUP_EMPTIED, groupKey, null, null,
                         "이 묶음에 문서가 하나만 남아 해 탭이 뜨지 않아요."));
             }

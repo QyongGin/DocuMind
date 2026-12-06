@@ -378,24 +378,38 @@ class DocumentReviewApiTest {
     }
 
     @Test
-    @DisplayName("반영: 원본이 없는 문서의 주석 변경은 409이고 DB도 그대로다")
-    void apply_notesWithoutOriginal_returns409() throws Exception {
-        mockMvc.perform(put(path(last) + "/review").header("Authorization", bearer())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"draftVersion\":0,\"decision\":\"APPROVE\",\"groupKey\":\"" + GROUP + "\","
-                                + "\"academicYear\":2025,\"searchable\":true,\"notes\":{\"afterReviewed\":true,"
-                                + "\"beforeReviewed\":true,\"tables\":{\"1\":{\"after\":[2],\"before\":[]}}}}"))
-                .andExpect(status().isOk());
-
-        mockMvc.perform(post(path(last) + "/review/apply").header("Authorization", bearer()))
+    @DisplayName("저장: 원본이 없는 문서에서 주석이 지금 대장과 달라지는 초안은 409이고 DB와 초안도 그대로다. 글이 같은 주석과 "
+            + "묶음만 바꾼 초안은 저장되고 다시 색인 없이 반영된다")
+    void save_notesWithoutOriginal_returns409() throws Exception {
+        Document noOriginal = save("2025 학사 안내", GROUP, 2025);
+        ledgerRepository.save(NotesLedger.of(noOriginal.getId(), true, false, NotesLedger.Origin.IMPORTED, null));
+        noteRepository.save(TableNote.of(noOriginal.getId(), 1, TableNote.Side.AFTER, 0,
+                ReviewCandidateServiceTest.RULE_LINE, TableNote.Source.IMPORTED));
+        String changed = "{\"draftVersion\":0,\"decision\":\"APPROVE\",\"groupKey\":\"" + GROUP + "\","
+                + "\"academicYear\":2025,\"searchable\":true,\"notes\":{\"afterReviewed\":true,"
+                + "\"beforeReviewed\":false,\"tables\":{\"1\":{\"after\":[1],\"before\":[]}}}}";
+        mockMvc.perform(put(path(noOriginal) + "/review").header("Authorization", bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(changed))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code", is("ORIGINAL_FILE_MISSING")));
-
-        assertEquals(0, changeRepository.count());
-        assertEquals(List.of(ReviewCandidateServiceTest.INHERITED_LINE, "※ 지난해에만 있던 줄"),
-                noteRepository.findAllByDocumentIdOrderByTableNumberAscSideAscLineOrderAsc(last.getId()).stream()
+        assertEquals(List.of(ReviewCandidateServiceTest.RULE_LINE),
+                noteRepository.findAllByDocumentIdOrderByTableNumberAscSideAscLineOrderAsc(noOriginal.getId()).stream()
                         .map(TableNote::getLineText).toList());
-        assertEquals(null, documentRepository.findById(last.getId()).orElseThrow().getReviewStatus());
+        assertTrue(reviewRepository.findByDocumentIdAndState(noOriginal.getId(), DocumentReview.State.OPEN)
+                .map(review -> review.getDraftJson() == null).orElse(true));
+
+        // 표 1 뒤 2번 줄이 지금 대장 줄과 글이 같다(출처만 IMPORTED와 RULE로 다름)
+        String sameNotes = "{\"draftVersion\":0,\"decision\":\"APPROVE\",\"groupKey\":\"가나대학 장학 안내\","
+                + "\"academicYear\":2025,\"searchable\":true,\"notes\":{\"afterReviewed\":true,"
+                + "\"beforeReviewed\":false,\"tables\":{\"1\":{\"after\":[2],\"before\":[]}}}}";
+        mockMvc.perform(put(path(noOriginal) + "/review").header("Authorization", bearer())
+                .contentType(MediaType.APPLICATION_JSON).content(sameNotes)).andExpect(status().isOk());
+        mockMvc.perform(post(path(noOriginal) + "/review/apply").header("Authorization", bearer()))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.method", is("METADATA")));
+        assertEquals(DocumentChange.Status.APPLIED, await().getStatus());
+        verify(fastApiClient, never()).deleteDocument(noOriginal.getId());
+        assertEquals("가나대학 장학 안내", documentRepository.findById(noOriginal.getId()).orElseThrow().getGroupKey());
     }
 
     // ---- 지난 판 대장 받기

@@ -428,7 +428,7 @@ public class DocumentChangeService {
         }
         if (change.getRevertsChangeId() != null) {
             changeRepository.findById(change.getRevertsChangeId()).ifPresent(DocumentChange::markReverted);
-            reopenReviews(change.getId());
+            reopenReviews(change);
         }
         change.markApplied();
     }
@@ -645,14 +645,24 @@ public class DocumentChangeService {
         };
     }
 
-    // 되돌리기로 검토 대기가 된 문서에 열린 검토가 없으면 새로 연다(초안은 B3 검토 API가 채운다)
-    private void reopenReviews(Long changeId) {
-        itemRepository.findAllByChangeIdOrderByIdAsc(changeId).stream()
+    // 되돌리기로 검토 대기가 된 문서에 열린 검토가 없으면 새로 연다(5-4절). 되돌린 반영이 검토 반영이면 그 요청 본문(승인한
+    // 초안, 곧 되돌린 반영의 뒤 값)을 새 검토의 초안으로 넣어, 묶음과 학년도와 주석을 처음부터 다시 고르지 않게 한다
+    private void reopenReviews(DocumentChange revert) {
+        String draftJson = changeRepository.findById(revert.getRevertsChangeId())
+                .filter(reverted -> reverted.getKind() == DocumentChange.Kind.REVIEW)
+                .map(DocumentChange::getRequestJson).orElse(null);
+        itemRepository.findAllByChangeIdOrderByIdAsc(revert.getId()).stream()
                 .filter(item -> item.getField() == Field.REVIEW_STATUS)
                 .filter(item -> DocumentReviewStatus.PENDING.name().equals(item.getAfterValue()))
                 .map(DocumentChangeItem::getDocumentId)
                 .filter(id -> reviewRepository.findByDocumentIdAndState(id, DocumentReview.State.OPEN).isEmpty())
-                .forEach(id -> reviewRepository.save(DocumentReview.open(id, DocumentReview.Method.RULE)));
+                .forEach(id -> {
+                    DocumentReview review = DocumentReview.open(id, DocumentReview.Method.RULE);
+                    if (draftJson != null) {
+                        review.saveDraft(draftJson, review.getDraftVersion());
+                    }
+                    reviewRepository.save(review);
+                });
     }
 
     // ---- 도우미

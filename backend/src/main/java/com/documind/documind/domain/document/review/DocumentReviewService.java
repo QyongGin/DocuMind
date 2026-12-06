@@ -103,7 +103,8 @@ public class DocumentReviewService {
      * @param userId     결정한 관리자(users.id)
      * @return 저장한 뒤의 검토 화면
      * @throws CustomException 값이 틀리면 REVIEW_INVALID({@code detail.field}), 문서가 없으면 DOCUMENT_NOT_FOUND,
-     *                         판 번호가 다르면 REVIEW_DRAFT_STALE, 반영 중이면 CHANGE_IN_PROGRESS
+     *                         판 번호가 다르면 REVIEW_DRAFT_STALE, 반영 중이면 CHANGE_IN_PROGRESS, 원본이 없는 문서에서
+     *                         주석이 지금 대장과 달라지면 ORIGINAL_FILE_MISSING
      */
     public DocumentReviewResponse save(Long documentId, ReviewDraftRequest request, Long userId) {
         String groupKey = validate(request);
@@ -123,6 +124,12 @@ public class DocumentReviewService {
             ReviewDraft draft = new ReviewDraft(groupKey, memberIds, request.academicYear(),
                     Boolean.TRUE.equals(request.yearPrimary()), !Boolean.FALSE.equals(request.searchable()),
                     notes(request.notes(), context.tables(), candidates));
+            // 원본이 없으면 주석을 바꾼 초안은 반영할 수 없으므로 저장 때 막는다(묶음과 학년도만 바꾸는 저장은 된다)
+            if (draft.notes() != null && notesChanged(documentId, draft.notes())
+                    && originalFiles.find(document).isEmpty()) {
+                throw new CustomException(ErrorCode.ORIGINAL_FILE_MISSING,
+                        "원본이 서버에 없어 주석을 바꿀 수 없어요. 묶음과 학년도만 바꿀 수 있어요.");
+            }
             review.saveDraft(draft.toJson(), request.draftVersion());
             decide(review, document, request.decision(), userId);
         });
@@ -332,6 +339,15 @@ public class DocumentReviewService {
                             (kept, added) -> kept.yearPrimary(false)));
         }
         return List.copyOf(targets.values());
+    }
+
+    // 초안 주석이 지금 대장과 색인에 들어갈 내용(확인 표시와 줄 글자)이 다른지. 반영 엔진과 같은 기준이다(출처만 다른 것은 같은
+    // 주석이라 다시 색인하지 않는다)
+    private boolean notesChanged(Long documentId, ReviewDraft.Notes notes) {
+        String current = ledgerRepository.findById(documentId).map(found -> LedgerSnapshot.read(found,
+                        noteRepository.findAllByDocumentIdOrderByTableNumberAscSideAscLineOrderAsc(documentId)))
+                .map(LedgerSnapshot::toIndexJson).orElse(null);
+        return !ReviewDrafts.ledgerOf(notes).toIndexJson().equals(current);
     }
 
     // ---- 화면 만들기
