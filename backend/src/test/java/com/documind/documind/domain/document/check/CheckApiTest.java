@@ -18,11 +18,13 @@ import com.documind.documind.domain.document.review.DocumentReview;
 import com.documind.documind.domain.document.review.DocumentReviewRepository;
 import com.documind.documind.domain.document.review.ReviewCandidates;
 import com.documind.documind.global.auth.JwtProvider;
+import com.documind.documind.global.exception.CustomException;
+import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
-import com.documind.documind.global.infra.fastapi.FastApiDocumentChunkResponse;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse.Summary;
 import com.documind.documind.global.infra.fastapi.FastApiGroupCandidatesResponse;
+import com.documind.documind.global.infra.fastapi.FastApiIndexSummaryResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -37,6 +39,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -156,19 +160,14 @@ class CheckApiTest {
                 List.of(new FastApiGroupCandidatesResponse.Weak(String.valueOf(y2025.getId()), "weak", 0.2,
                         String.valueOf(a2026.getId())))));
         // 색인: a2026은 대장 표시, y2025는 옛 묶음 값, 학년도 빈 문서는 색인에 없음
-        when(fastApiClient.listDocumentChunks(anyLong())).thenAnswer(invocation -> {
+        when(fastApiClient.getIndexSummary(anyLong())).thenAnswer(invocation -> {
             Long id = invocation.getArgument(0);
             Document document = documentRepository.findById(id).orElseThrow();
             if (id.equals(noYear.getId())) {
-                return List.of();
+                return missing(id);
             }
-            Map<String, Object> metadata = new HashMap<>();
-            metadata.put("group_key", id.equals(y2025.getId()) ? "가나대학 학사 일정" : document.getGroupKey());
-            metadata.put("academic_year", document.getAcademicYear());
-            if (id.equals(a2026.getId())) {
-                metadata.put("notes_reviewed", true);
-            }
-            return List.of(chunk(metadata));
+            return summary(document, id.equals(y2025.getId()) ? "가나대학 학사 일정" : document.getGroupKey(),
+                    id.equals(a2026.getId()));
         });
 
         JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR));
@@ -239,13 +238,9 @@ class CheckApiTest {
         itemRepository.save(DocumentChangeItem.of(sync.getId(), stored.getId(), DocumentChangeItem.Field.NOTES_LEDGER,
                 ledger, ledger, DocumentChangeItem.IndexStatus.DONE));
         ledgerRepository.save(NotesLedger.of(stored.getId(), true, false, NotesLedger.Origin.REVIEW, review.getId()));
-        when(fastApiClient.listDocumentChunks(anyLong())).thenAnswer(invocation -> {
+        when(fastApiClient.getIndexSummary(anyLong())).thenAnswer(invocation -> {
             Document document = documentRepository.findById(invocation.getArgument(0)).orElseThrow();
-            Map<String, Object> metadata = new HashMap<>();
-            metadata.put("group_key", document.getGroupKey());
-            metadata.put("academic_year", document.getAcademicYear());
-            metadata.put("notes_reviewed", true);
-            return List.of(chunk(metadata));
+            return summary(document, document.getGroupKey(), true);
         });
 
         JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR,
@@ -263,6 +258,60 @@ class CheckApiTest {
     }
 
     @Test
+    @DisplayName("색인 어긋남은 네 컬렉션 합이 0일 때만 색인에 없음이고, 검색 제외 문서의 묶음 값 빠짐은 잡는다. 요약을 못 읽으면 "
+            + "고침 없이 따로 둔다. 해 탭은 검색 문서의 표만 센다")
+    void indexSummaryAndSearchableTabs() throws Exception {
+        save(CALENDAR, 2026, null);
+        excluded(save(CALENDAR, 2025, null));
+        Document oldBroken = excluded(save(CALENDAR, 2024, null));
+        Document gone = save(CALENDAR, 2023, null);
+        Document unread = save(CALENDAR, 2022, null);
+        Document flipped = save(CALENDAR, 2021, null);
+        when(fastApiClient.getIndexSummary(anyLong())).thenAnswer(invocation -> {
+            Long id = invocation.getArgument(0);
+            Document document = documentRepository.findById(id).orElseThrow();
+            if (id.equals(gone.getId())) {
+                return missing(id);
+            }
+            if (id.equals(unread.getId())) {
+                throw new CustomException(ErrorCode.FASTAPI_TIMEOUT);
+            }
+            if (id.equals(flipped.getId())) {
+                // 검색에 다시 넣었는데 색인은 아직 검색 제외로 남은 문서
+                return new FastApiIndexSummaryResponse(id, Map.of("source_blocks", 4), List.of(CALENDAR),
+                        List.of(2021), true, false);
+            }
+            return id.equals(oldBroken.getId()) ? summary(document, Arrays.asList(CALENDAR, null), false)
+                    : summary(document, CALENDAR, false);
+        });
+
+        JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR,
+                "items", List.of("TAB_TABLES", "INDEX_MISMATCH")));
+
+        // 검색 문서 넷(2026, 2023, 2022, 2021)의 표 여덟만 센다. 지난 판 둘은 판으로만 쓰인다
+        JsonNode tabs = item(result, "TAB_TABLES");
+        assertEquals(8, tabs.get("summary").get("withTabs").asInt());
+        assertEquals(0, tabs.get("summary").get("withoutTabs").asInt());
+        JsonNode index = item(result, "INDEX_MISMATCH");
+        assertEquals(4, index.get("count").asInt());
+        assertEquals(List.of(String.valueOf(oldBroken.getId()), String.valueOf(gone.getId()),
+                String.valueOf(unread.getId()), String.valueOf(flipped.getId())), texts(index.get("rows"), "documentId"));
+        assertEquals(List.of("GROUP_KEY", "INDEX_MISSING", "INDEX_UNREADABLE", "SEARCH_EXCLUDED"),
+                texts(index.get("rows"), "field"));
+        assertTrue(index.get("rows").get(0).get("index").get(1).isNull());
+        assertEquals("INDEX_SYNC", index.get("rows").get(1).get("fix").asText());
+        assertTrue(index.get("rows").get(2).get("fix").isNull());
+
+        // 지난 판이 검색 제외뿐인 묶음: 그 판으로 지금 문서의 탭이 뜬다
+        save("가나대학 장학금 안내", 2026, null);
+        excluded(save("가나대학 장학금 안내", 2025, null));
+        JsonNode scholarship = item(run(Map.of("scope", "GROUP", "groupKey", "가나대학 장학금 안내",
+                "items", List.of("TAB_TABLES"))), "TAB_TABLES");
+        assertEquals(2, scholarship.get("summary").get("withTabs").asInt());
+        assertEquals(0, scholarship.get("summary").get("withoutTabs").asInt());
+    }
+
+    @Test
     @DisplayName("대표 문서가 있는 해는 같은 해 여럿이 OK다. 고른 항목만 센다")
     void primaryYearIsOk() throws Exception {
         Document a2026 = save(CALENDAR, 2026, null);
@@ -274,7 +323,7 @@ class CheckApiTest {
 
         assertEquals(1, result.get("items").size());
         assertEquals("OK", item(result, "SAME_YEAR_MULTI").get("level").asText());
-        verify(fastApiClient, never()).listDocumentChunks(anyLong());
+        verify(fastApiClient, never()).getIndexSummary(anyLong());
     }
 
     @Test
@@ -357,13 +406,29 @@ class CheckApiTest {
                 .map(row -> row.get(field).asText()).toList();
     }
 
-    private static FastApiDocumentChunkResponse chunk(Map<String, Object> metadata) {
-        Map<String, Object> raw = new HashMap<>();
-        raw.put("id", "가나대학-0");
-        raw.put("chunk_index", 0);
-        raw.put("content", "가나대학 예시 청크");
-        raw.put("metadata", metadata);
-        return JSON.convertValue(raw, FastApiDocumentChunkResponse.class);
+    // 색인 요약 하나. 검색 제외 문서는 source_blocks에만 있다
+    private static FastApiIndexSummaryResponse summary(Document document, String groupKey, boolean notesReviewed) {
+        return summary(document, Collections.singletonList(groupKey), notesReviewed);
+    }
+
+    private static FastApiIndexSummaryResponse summary(Document document, List<String> groupKeys,
+                                                       boolean notesReviewed) {
+        boolean excluded = document.isSearchExcluded();
+        Map<String, Integer> collections = excluded
+                ? Map.of("documents", 0, "retrieval_chunks", 0, "source_blocks", 4, "table_cards", 0)
+                : Map.of("documents", 5, "retrieval_chunks", 3, "source_blocks", 3, "table_cards", 1);
+        return new FastApiIndexSummaryResponse(document.getId(), collections, groupKeys,
+                Collections.singletonList(document.getAcademicYear()), excluded, notesReviewed);
+    }
+
+    private static FastApiIndexSummaryResponse missing(Long documentId) {
+        return new FastApiIndexSummaryResponse(documentId, Map.of("documents", 0, "retrieval_chunks", 0,
+                "source_blocks", 0, "table_cards", 0), List.of(), List.of(), false, false);
+    }
+
+    private Document excluded(Document document) {
+        document.applyEdition(new DocumentEdition(document.getGroupKey(), true));
+        return documentRepository.save(document);
     }
 
     private Document save(String groupKey, Integer academicYear, String sha) {

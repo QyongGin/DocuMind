@@ -13,10 +13,10 @@ import com.documind.documind.domain.document.review.ReviewCandidates;
 import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
-import com.documind.documind.global.infra.fastapi.FastApiDocumentChunkResponse;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse.Summary;
 import com.documind.documind.global.infra.fastapi.FastApiGroupCandidatesResponse;
+import com.documind.documind.global.infra.fastapi.FastApiIndexSummaryResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -221,7 +221,8 @@ public class CheckService {
                 Comparator.nullsFirst(Comparator.naturalOrder())).thenComparing(Document::getId)).orElse(null);
     }
 
-    // 표마다 해 탭 결과(1번과 3번이 함께 쓴다)
+    // 표마다 해 탭 결과(1번과 3번이 함께 쓴다). 검색에 나오는 문서의 표만 센다. 검색 제외 문서(지난 판)의 표는 탭의 판으로만
+    // 쓰이므로 표 목록은 읽어 두되 줄을 만들지 않는다
     private List<TabRow> tabRows(List<Document> unit, Map<Long, List<Summary>> cache, Runnable step) {
         List<Candidate> candidates = unit.stream().map(Candidate::of).toList();
         Function<Long, List<Summary>> tables = id -> cache.computeIfAbsent(id, key -> {
@@ -239,10 +240,15 @@ public class CheckService {
         Map<String, List<Candidate>> byGroup = candidates.stream().filter(c -> c.groupKey() != null)
                 .collect(Collectors.groupingBy(Candidate::groupKey));
         List<TabRow> rows = new ArrayList<>();
-        for (Candidate candidate : candidates) {
+        for (Document document : unit) {
+            List<Summary> own = tables.apply(document.getId());
+            if (document.isSearchExcluded()) {
+                continue;
+            }
+            Candidate candidate = Candidate.of(document);
             List<Candidate> group = candidate.groupKey() == null ? List.of(candidate)
                     : byGroup.get(candidate.groupKey());
-            for (Summary table : tables.apply(candidate.documentId())) {
+            for (Summary table : own) {
                 rows.add(new TabRow(candidate, table, EditionFinder.find(candidate, table.tableNumber(), group,
                         tables)));
             }
@@ -446,7 +452,8 @@ public class CheckService {
         return CheckResponse.Item.counted(CheckItem.WEAK_MEMBERS, rows.size(), rows, null);
     }
 
-    // 7. DB와 색인 메타데이터: 문서마다 청크 메타데이터의 값 모음을 DB 값과 견준다. 청크가 없으면 색인에 없음
+    // 7. DB와 색인 메타데이터: 문서마다 AI 서버 색인 요약(네 컬렉션 항목 수, 메타데이터의 서로 다른 값)을 DB 값과 견준다.
+    // 검색 제외 문서는 source_blocks에만 있으므로 네 컬렉션 합이 0일 때만 색인에 없음이다
     private CheckResponse.Item indexMismatch(List<Document> own, Runnable step) {
         Set<Long> ledgers = new TreeSet<>();
         if (!own.isEmpty()) {
@@ -456,27 +463,34 @@ public class CheckService {
         List<Map<String, Object>> rows = new ArrayList<>();
         Set<Long> broken = new TreeSet<>();
         for (Document document : own) {
-            List<FastApiDocumentChunkResponse> chunks;
+            FastApiIndexSummaryResponse summary;
             try {
-                chunks = fastApiClient.listDocumentChunks(document.getId());
+                summary = fastApiClient.getIndexSummary(document.getId());
             } catch (RuntimeException e) {
-                log.warn("검사 청크를 읽지 못했습니다. documentId={}", document.getId(), e);
-                chunks = null;
+                log.warn("검사 색인 요약을 읽지 못했습니다. documentId={}", document.getId(), e);
+                summary = null;
             } finally {
                 step.run();
             }
-            if (chunks == null || chunks.isEmpty()) {
+            if (summary == null) {
+                // 색인 상태를 모르므로 맞추기를 권하지 않는다
+                Map<String, Object> row = mismatch(document.getId(), "INDEX_UNREADABLE", null, List.of());
+                row.put("fix", null);
+                rows.add(row);
+                broken.add(document.getId());
+                continue;
+            }
+            if (summary.empty()) {
                 rows.add(mismatch(document.getId(), "INDEX_MISSING", null, List.of()));
                 broken.add(document.getId());
                 continue;
             }
-            compare(document.getId(), "GROUP_KEY", document.getGroupKey(), values(chunks, "group_key"), rows, broken);
+            compare(document.getId(), "GROUP_KEY", document.getGroupKey(), summary.groupKeys(), rows, broken);
             compare(document.getId(), "ACADEMIC_YEAR", document.getAcademicYear() == null ? null
-                    : String.valueOf(document.getAcademicYear()), values(chunks, "academic_year"), rows, broken);
+                    : String.valueOf(document.getAcademicYear()), years(summary.academicYears()), rows, broken);
             compare(document.getId(), "SEARCH_EXCLUDED", String.valueOf(document.isSearchExcluded()),
-                    flags(chunks, "search_excluded"), rows, broken);
-            // 대장으로 주석을 정한 문서는 표 조각에만 표시가 붙으므로 「하나라도 참」인지로 견준다
-            boolean indexed = flags(chunks, "notes_reviewed").contains("true");
+                    List.of(String.valueOf(summary.searchExcluded())), rows, broken);
+            boolean indexed = summary.notesReviewed();
             boolean stored = ledgers.contains(document.getId());
             if (indexed != stored) {
                 // DB에 대장이 없고 색인에만 있으면 색인 맞추기가 그 대장을 지우므로 대장 넣기를 고침으로 낸다
@@ -492,35 +506,25 @@ public class CheckService {
         return CheckResponse.Item.counted(CheckItem.INDEX_MISMATCH, broken.size(), rows, null);
     }
 
+    // 색인의 서로 다른 값 목록이 DB 값 하나뿐일 때만 같다. 값 없는 항목이 섞이면 목록에 null이 있어 어긋남으로 잡힌다
     private static void compare(Long documentId, String field, String db, List<String> index,
                                 List<Map<String, Object>> rows, Set<Long> broken) {
-        List<String> expected = db == null ? List.of() : List.of(db);
-        if (!index.equals(expected)) {
-            rows.add(mismatch(documentId, field, db, index));
+        List<String> listed = index == null ? List.of() : index;
+        boolean same = listed.size() == 1 ? Objects.equals(listed.get(0), db) : listed.isEmpty() && db == null;
+        if (!same) {
+            rows.add(mismatch(documentId, field, db, listed));
             broken.add(documentId);
         }
     }
 
-    // 청크 메타데이터 한 칸의 값 모음(없는 칸은 빼고, 글자로, 차례대로)
-    private static List<String> values(List<FastApiDocumentChunkResponse> chunks, String key) {
-        return chunks.stream().map(chunk -> chunk.getMetadata() == null ? null : chunk.getMetadata().get(key))
-                .filter(Objects::nonNull).map(CheckService::text).filter(value -> !value.isBlank())
-                .collect(Collectors.toCollection(TreeSet::new)).stream().toList();
-    }
-
-    // 참일 때만 싣는 칸(없으면 거짓)의 값 모음
-    private static List<String> flags(List<FastApiDocumentChunkResponse> chunks, String key) {
-        return chunks.stream().map(chunk -> chunk.getMetadata() == null ? null : chunk.getMetadata().get(key))
-                .map(value -> String.valueOf(Boolean.TRUE.equals(value) || "true".equals(String.valueOf(value))))
-                .collect(Collectors.toCollection(TreeSet::new)).stream().toList();
-    }
-
-    // 정수로 읽은 학년도가 2026.0처럼 보이지 않게 숫자는 정수 글자로
-    private static String text(Object value) {
-        if (value instanceof Number number && number.doubleValue() == Math.rint(number.doubleValue())) {
-            return String.valueOf(number.longValue());
+    // 학년도 목록을 글자로(null은 그대로 둔다)
+    private static List<String> years(List<Integer> years) {
+        if (years == null) {
+            return List.of();
         }
-        return String.valueOf(value).trim();
+        List<String> texts = new ArrayList<>();
+        years.forEach(year -> texts.add(year == null ? null : String.valueOf(year)));
+        return texts;
     }
 
     private static Map<String, Object> mismatch(Long documentId, String field, String db, List<String> index) {
