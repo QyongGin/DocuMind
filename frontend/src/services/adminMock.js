@@ -84,6 +84,26 @@ function review(documentId) {
               body: { jaccard: 0.6, shared_lines: 3, line: '장학금은 학기마다 신청합니다' },
             },
             weak: false,
+          }, {
+            documentId: 511, title: '2024학년도 장학금 안내', academicYear: 2024, postedAt: '2024-02-08',
+            groupKey: '가나대학 장학금 안내', edition: true, renamed: false,
+            signals: { title: true, header: true, body: false, boardFormat: true },
+            evidence: { title: '장학금안내', header: { best: 0.74, line: '|장학 구분|대상|금액|' } },
+            weak: false,
+          }, {
+            documentId: 530, title: '2026 교외 장학 모음', academicYear: 2026, postedAt: '2026-01-30',
+            groupKey: null, edition: false, renamed: true,
+            signals: { title: false, header: true, body: false, boardFormat: false },
+            evidence: { header: { best: 0.55, line: '|장학 이름|대상|금액|' } },
+            weak: true,
+          }],
+        }, {
+          groupKey: '가나대학 교외 장학금', documentCount: 1, years: [2025],
+          members: [{
+            documentId: 540, title: '2025 교외 장학금 모집', academicYear: 2025, postedAt: '2025-03-02',
+            groupKey: '가나대학 교외 장학금', edition: true, renamed: true,
+            signals: { title: false, header: true, body: true, boardFormat: false },
+            weak: false,
           }],
         }],
         yearChosen: { year: 2026, source: '제목 학년도' },
@@ -94,7 +114,7 @@ function review(documentId) {
         notesInheritedFrom: { documentId: 512, academicYear: 2025 },
       },
       draft: {
-        groupKey: '가나대학 장학금 안내', memberIds: [510, 511, 512], academicYear: 2026,
+        groupKey: '가나대학 장학금 안내', memberIds: [511, 512], academicYear: 2026,
         yearPrimary: false, searchable: true,
         notes: { afterReviewed: true, beforeReviewed: true, tables: { 1: { after: [1, 2], before: [] } } },
       },
@@ -118,7 +138,43 @@ function review(documentId) {
   }
 }
 
+// 검토 화면 미리 보기: 사라지는 표가 있는 경우도 보이게 한다
+const reviewPreview = {
+  ...preview,
+  gained: [
+    { documentId: 912, tableNumber: 1, title: '장학금 종류', years: [2026, 2025, 2024] },
+    { documentId: 912, tableNumber: 2, title: '신청 기간', years: [2026, 2025] },
+  ],
+  lost: [{ documentId: 530, tableNumber: 1, title: '교외 장학 목록', years: [2026] }],
+}
+
+// 반영과 검사는 처음 한 번 읽을 때 진행 중, 다음부터 끝남으로 준다(진행 화면을 보려고)
+const readCounts = new Map()
+function firstRead(key) {
+  const count = readCounts.get(key) ?? 0
+  readCounts.set(key, count + 1)
+  return count === 0
+}
+
+function staleDraft() {
+  return mockError(409, 'REVIEW_DRAFT_STALE', '다른 사람이 먼저 고쳤어요. 새로 불러와 주세요.')
+}
+
+// 검토 반영도 묶음 관리와 같은 반영 기록(changeLog)에 남겨 되돌리기와 최근 반영이 함께 맞게 한다
+function applyReviewMock(documentId) {
+  const document = documents.find((item) => item.id === documentId)
+  const groupKey = review(documentId).review.draft.groupKey
+  assertNotApplying([documentId])
+  const entry = recordChange('REVIEW', [groupKey], [
+    { documentId, field: 'GROUP_KEY', before: document?.groupKey ?? null, after: groupKey, indexStatus: 'DONE' },
+  ], { method: 'MIXED', preview: { gained: reviewPreview.gained.length, lost: reviewPreview.lost.length } })
+  return { changeId: entry.id, status: entry.status, method: entry.method, documents: [{ documentId, method: 'REINDEX' }] }
+}
+
 function check(checkId) {
+  if (firstRead(`check-${checkId}`)) {
+    return { checkId, scope: 'GROUP', target: '가나대학 학사일정', status: 'RUNNING', progress: { done: 1, total: 5 }, items: [] }
+  }
   return {
     checkId, scope: 'GROUP', target: '가나대학 학사일정', status: 'DONE',
     startedAt: '2026-12-06T14:40:00', finishedAt: '2026-12-06T14:40:02',
@@ -127,18 +183,30 @@ function check(checkId) {
         { groupKey: '가나대학 학사일정', academicYear: 2026, documentIds: [620, 621], primaryDocumentId: null, tablesLosingTab: 2 },
       ] },
       { item: 'YEAR_MISSING', level: 'OK', count: 0, rows: [] },
+      { item: 'TAB_TABLES', level: 'WARN', count: 2, rows: [
+        { documentId: 620, tableNumber: 1, title: '학사일정', editions: 0, reason: 'MULTI_MATCH_IN_YEAR' },
+        { documentId: 590, tableNumber: 2, title: '수강 신청', editions: 0, reason: 'NO_MATCH' },
+      ], summary: { withTabs: 3, withoutTabs: 2 } },
+      { item: 'NOTES_MISSING', level: 'OK', count: 0, rows: [] },
+      { item: 'NOTES_CHANGED', level: 'WARN', count: 1, rows: [
+        { documentId: 620, tableNumber: 1, added: 1, removed: 0, changeId: 301 },
+      ] },
+      { item: 'WEAK_MEMBERS', level: 'OK', count: 0, rows: [] },
       { item: 'INDEX_MISMATCH', level: 'WARN', count: 1, rows: [
         { documentId: 621, field: 'GROUP_KEY', db: '가나대학 학사일정', index: ['가나대학 학사 일정'], fix: 'INDEX_SYNC' },
       ] },
+      { item: 'DUPLICATE_CONTENT', level: 'OK', count: 0, rows: [] },
     ],
   }
 }
 
 function change(changeId) {
+  const status = firstRead(`change-${changeId}`) ? 'APPLYING' : 'APPLIED'
+  const isRevert = changeId === 305
   return {
-    id: changeId, kind: 'REVIEW', status: 'APPLIED', method: 'MIXED', error: null,
-    createdAt: '2026-12-06T14:31:02', finishedAt: '2026-12-06T14:31:09', createdBy: 'admin',
-    revertible: true, preview: { gained: 2, lost: 0 },
+    id: changeId, kind: isRevert ? 'REVERT' : 'REVIEW', status, method: 'MIXED', error: null,
+    createdAt: '2026-12-06T14:31:02', finishedAt: status === 'APPLIED' ? '2026-12-06T14:31:09' : null, createdBy: 'admin',
+    revertible: !isRevert, preview: { gained: 2, lost: 1 },
     items: [{ documentId: 912, field: 'GROUP_KEY', before: null, after: '가나대학 장학금 안내', indexStatus: 'DONE' }],
     notesLedgerMissing: { 912: 0 },
   }
@@ -503,14 +571,13 @@ const ROUTES = [
   ['POST', /^\/admin\/documents\/(\d+)\/file$/, (match) => ({ documentId: Number(match[1]), hasStoredFile: true })],
   ['POST', /^\/admin\/documents\/(\d+)\/review\/candidates$/, () => ({ reviewId: 77, candidatesStatus: 'RUNNING' })],
   ['GET', /^\/admin\/documents\/(\d+)\/review$/, (match) => review(Number(match[1]))],
-  ['PUT', /^\/admin\/documents\/(\d+)\/review$/, (match, body) => ({
-    ...review(Number(match[1])).review, draftVersion: (body?.draftVersion ?? 0) + 1,
-  })],
-  ['POST', /^\/admin\/documents\/(\d+)\/review\/preview$/, () => preview],
-  ['POST', /^\/admin\/documents\/(\d+)\/review\/apply$/, (match) => ({
-    changeId: 301, status: 'APPLYING', method: 'MIXED',
-    documents: [{ documentId: Number(match[1]), method: 'REINDEX' }],
-  })],
+  ['PUT', /^\/admin\/documents\/(\d+)\/review$/, (match, body) => {
+    // 913은 다른 사람이 먼저 고친 경우(409)를 보이려고 둔다
+    if (Number(match[1]) === 913) throw staleDraft()
+    return { ...review(Number(match[1])).review, draftVersion: (body?.draftVersion ?? 0) + 1 }
+  }],
+  ['POST', /^\/admin\/documents\/(\d+)\/review\/preview$/, () => reviewPreview],
+  ['POST', /^\/admin\/documents\/(\d+)\/review\/apply$/, (match) => applyReviewMock(Number(match[1]))],
   ['GET', /^\/admin\/documents\/(\d+)\/review\/inherit$/, (_, __, query) => ({
     fromDocumentId: Number(query.get('fromDocumentId')), fromAcademicYear: 2025,
     tables: [{ tableNumber: 1, fromTableNumber: 1, after: [1], before: [], unmatchedLines: 1 }],
