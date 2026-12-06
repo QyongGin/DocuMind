@@ -508,3 +508,238 @@ summary.rev-check-item__head {
     display: block;
   }
 }
+
+/* 표 주석 탭(명세 9-3-2절) */
+.rev-link {
+  justify-self: start;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  color: var(--action-blue);
+  background: transparent;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.rev-button--on {
+  border-color: var(--action-blue);
+  color: var(--action-blue);
+  background: var(--action-blue-soft);
+}
+
+.rev-button--disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.rev-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.rev-alert label.rev-button {
+  position: relative;
+}
+
+.rev-alert label.rev-button:focus-within {
+  outline: 2px solid var(--action-blue);
+  outline-offset: 2px;
+}
+
+.rev-note-top {
+  display: grid;
+  gap: 10px;
+}
+
+.rev-note-top .rev-strong {
+  margin: 0;
+  font-size: 17px;
+}
+
+.rev-inherit {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+}
+
+.rev-note-table {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.rev-note-table__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.rev-note-table__head h3 {
+  margin: 0;
+  min-width: 0;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.rev-note-part {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rev-note-part__label {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rev-note-rows {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--page);
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.rev-lines {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rev-line-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: stretch;
+  min-height: 44px;
+}
+
+.rev-line-row__rail {
+  position: relative;
+  grid-row: span 2;
+}
+
+/* 칠해진 범위는 왼쪽 막대로 이어 보인다 */
+.rev-line-row--on .rev-line-row__rail::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 9px;
+  width: 6px;
+  background: var(--action-blue);
+}
+
+.rev-line-row--first .rev-line-row__rail::before {
+  top: 6px;
+  border-radius: 3px 3px 0 0;
+}
+
+.rev-line-row--last .rev-line-row__rail::before {
+  bottom: 6px;
+  border-radius: 0 0 3px 3px;
+}
+
+.rev-line-row__text {
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 10px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+span.rev-line-row__text {
+  cursor: default;
+}
+
+button.rev-line-row__text:hover {
+  background: var(--page);
+}
+
+.rev-line-row--on .rev-line-row__text {
+  background: var(--action-blue-soft);
+}
+
+.rev-line-row__meta {
+  grid-column: 2;
+  padding: 0 10px 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+/* 손잡이: 줄 왼쪽 24px 폭, 누르는 영역은 줄 높이 */
+.rev-handle {
+  position: absolute;
+  left: 0;
+  z-index: 1;
+  width: 24px;
+  min-width: 0;
+  height: 50%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.rev-handle--start {
+  top: 0;
+}
+
+.rev-handle--end {
+  bottom: 0;
+}
+
+.rev-line-row:not(.rev-line-row--first) .rev-handle--end,
+.rev-line-row:not(.rev-line-row--last) .rev-handle--start {
+  height: 100%;
+}
+
+.rev-handle::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  width: 16px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--action-blue-strong);
+}
+
+.rev-handle--start::after {
+  top: 2px;
+}
+
+.rev-handle--end::after {
+  bottom: 2px;
+}
+
+.rev-handle:focus-visible {
+  outline: 2px solid var(--action-blue);
+  outline-offset: 0;
+  border-radius: 4px;
+}

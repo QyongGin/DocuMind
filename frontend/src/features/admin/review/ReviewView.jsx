@@ -9,6 +9,7 @@ const noop = () => {}
 
 const REVIEW_TABS = [
   { id: 'group', label: '묶음과 학년도' },
+  { id: 'notes', label: '표 주석' },
   { id: 'checks', label: '검사' },
 ]
 
@@ -135,7 +136,8 @@ export function ReviewView({
   const busy = ['saving', 'applying', 'reverting'].includes(apply.status)
   const locked = busy || save.status === 'stale'
   const canReject = document.reviewStatus != null && document.reviewStatus !== 'REJECTED'
-  const tabs = notesTab ? [REVIEW_TABS[0], { id: 'notes', label: '표 주석' }, REVIEW_TABS[1]] : REVIEW_TABS
+  // 표 주석 탭은 그 내용(NotesTab)을 받은 때만 보인다
+  const tabs = notesTab ? REVIEW_TABS : REVIEW_TABS.filter((item) => item.id !== 'notes')
 
   return (
     <div className="rev">

@@ -116,14 +116,20 @@ function review(documentId) {
       draft: {
         groupKey: '가나대학 장학금 안내', memberIds: [511, 512], academicYear: 2026,
         yearPrimary: false, searchable: true,
-        notes: { afterReviewed: true, beforeReviewed: true, tables: { 1: { after: [1, 2], before: [] } } },
+        notes: {
+          afterReviewed: true, beforeReviewed: true, checkedTables: [1],
+          tables: { 1: { after: [1, 2], before: [2] }, 2: { after: [2, 3], before: [] } },
+        },
       },
     },
     tables: [{
       tableNumber: 1, title: '장학금 종류', rowsTotal: 6,
       header: ['|장학 구분|대상|금액|', '|---|---|---|'],
       headRows: ['|장학 구분|대상|금액|', '|---|---|---|', '|성적|직전 학기 3.5 이상|등록금 50%|'],
-      linesBefore: [{ n: 1, text: '가. 교내 장학금', key: '가.교내장학금', repeats: 0, candidate: false, source: null, current: false }],
+      linesBefore: [
+        { n: 1, text: '가. 교내 장학금', key: '가.교내장학금', repeats: 0, candidate: false, source: null, current: false },
+        { n: 2, text: '○: 해당, ×: 해당 없음', key: '○:해당,×:해당없음', repeats: 0, candidate: true, source: 'INHERITED', current: true },
+      ],
       linesAfter: [
         { n: 1, text: '※ 장학금은 중복하여 받을 수 없음', key: '※장학금은중복하여받을수없음', repeats: 0,
           candidate: true, source: 'INHERITED', current: false },
@@ -132,6 +138,26 @@ function review(documentId) {
         { n: 3, text: '나. 교외 장학금', key: '나.교외장학금', repeats: 0, candidate: false, source: null, current: false },
       ],
       inheritedFrom: { documentId: 512, tableNumber: 1 },
+    }, {
+      tableNumber: 2, title: '신청 기간', rowsTotal: 4,
+      header: ['|학기|신청 기간|발표|', '|---|---|---|'],
+      headRows: ['|학기|신청 기간|발표|', '|---|---|---|', '|1학기|2월 3일~2월 14일|2월 28일|', '|2학기|8월 4일~8월 14일|8월 29일|'],
+      linesBefore: [],
+      linesAfter: [
+        { n: 1, text: '다. 신청 방법', key: '다.신청방법', repeats: 0, candidate: false, source: null, current: false },
+        { n: 2, text: '※ 기간 안에 학생 포털에서 신청해야 함', key: '※기간안에학생포털에서신청해야함', repeats: 0,
+          candidate: true, source: 'RULE', current: true },
+        { n: 3, text: '※ 서류는 장학팀<br>방문 제출', key: '※서류는장학팀방문제출', repeats: 1, candidate: true, source: 'RULE', current: false },
+        { n: 4, text: '※ 문의: 장학팀(내선 1234)', key: '※문의:장학팀(내선1234)', repeats: 3, candidate: true, source: 'RULE', current: false },
+        { n: 5, text: '라. 유의 사항', key: '라.유의사항', repeats: 0, candidate: false, source: null, current: false },
+      ],
+      inheritedFrom: null,
+    }, {
+      tableNumber: 3, title: '제출 서류', rowsTotal: 3,
+      header: ['|서류|비고|'], headRows: ['|서류|비고|', '|---|---|', '|신청서|학생 포털 출력|'],
+      linesBefore: [],
+      linesAfter: [{ n: 1, text: '마. 지급', key: '마.지급', repeats: 0, candidate: false, source: null, current: false }],
+      inheritedFrom: null,
     }],
     tablesError: null,
     editable: { notes: document.hasStoredFile, reason: document.hasStoredFile ? null : 'ORIGINAL_FILE_MISSING' },
@@ -568,7 +594,11 @@ const ROUTES = [
     if (index >= 0) documents.splice(index, 1)
     return null
   }],
-  ['POST', /^\/admin\/documents\/(\d+)\/file$/, (match) => ({ documentId: Number(match[1]), hasStoredFile: true })],
+  ['POST', /^\/admin\/documents\/(\d+)\/file$/, (match) => {
+    const document = documents.find((item) => item.id === Number(match[1]))
+    if (document) document.hasStoredFile = true
+    return { documentId: Number(match[1]), hasStoredFile: true }
+  }],
   ['POST', /^\/admin\/documents\/(\d+)\/review\/candidates$/, () => ({ reviewId: 77, candidatesStatus: 'RUNNING' })],
   ['GET', /^\/admin\/documents\/(\d+)\/review$/, (match) => review(Number(match[1]))],
   ['PUT', /^\/admin\/documents\/(\d+)\/review$/, (match, body) => {
@@ -580,7 +610,10 @@ const ROUTES = [
   ['POST', /^\/admin\/documents\/(\d+)\/review\/apply$/, (match) => applyReviewMock(Number(match[1]))],
   ['GET', /^\/admin\/documents\/(\d+)\/review\/inherit$/, (_, __, query) => ({
     fromDocumentId: Number(query.get('fromDocumentId')), fromAcademicYear: 2025,
-    tables: [{ tableNumber: 1, fromTableNumber: 1, after: [1], before: [], unmatchedLines: 1 }],
+    tables: [
+      { tableNumber: 1, fromTableNumber: 1, after: [1], before: [2], unmatchedLines: 1 },
+      { tableNumber: 2, fromTableNumber: 2, after: [2, 3, 4], before: [], unmatchedLines: 0 },
+    ],
     unmatchedTables: [3],
   })],
   ['GET', /^\/admin\/document-groups$/, (_, __, query) => {

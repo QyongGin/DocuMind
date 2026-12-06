@@ -6,14 +6,18 @@ import {
   applyDocumentReview,
   createReviewCandidates,
   getDocumentReview,
+  getInheritedNotes,
   previewDocumentReview,
   saveDocumentReview,
+  uploadOriginalFile,
 } from '../../../services/adminReviewApi.js'
 import { getChange, getCheck, revertChange, runCheck, syncIndex } from '../../../services/adminChecksApi.js'
 import { FirstVisitGuide } from '../guide/FirstVisitGuide.jsx'
 import { PreviewSheet } from '../preview/PreviewSheet.jsx'
 import { buildCheckRequest, CHECK_ITEMS, defaultCheckScope } from './reviewChecks.js'
-import { buildDraftBody, draftFromReview, isStaleDraftError, toggleMember } from './reviewDraft.js'
+import { applyInherited, buildNotesDraft, countInheritChanges, notesFromTables } from './noteRanges.js'
+import { NotesTab } from './NotesTab.jsx'
+import { buildDraftBody, draftFromReview, isStaleDraftError, memberRows, toggleMember } from './reviewDraft.js'
 import { ReviewView } from './ReviewView.jsx'
 import './admin-review.css'
 
@@ -47,6 +51,8 @@ function ReviewScreen({ documentId, onNavigate }) {
   const [checkItems, setCheckItems] = useState(() => CHECK_ITEMS.map((item) => item.id))
   const [checkRun, setCheckRun] = useState({ status: 'idle', result: null, error: '' })
   const [syncState, setSyncState] = useState({})
+  const [inherit, setInherit] = useState({ status: 'idle' })
+  const [upload, setUpload] = useState({ status: 'idle', error: '' })
 
   useEffect(() => {
     aliveRef.current = true
@@ -305,6 +311,52 @@ function ReviewScreen({ documentId, onNavigate }) {
     if (!draftRef.current.memberIds.includes(item.id)) editDraft(toggleMember(draftRef.current, item.id))
   }
 
+  const tables = load.data?.tables ?? []
+  // 열린 검토가 없는 기존 문서는 초안에 주석이 없다. 지금 대장으로 채워 보이고, 고치면 초안에 넣는다
+  const notes = draft?.notes ?? notesFromTables(tables)
+  const editNotes = (next) => editDraft({ ...draftRef.current, notes: buildNotesDraft(next, tables) })
+
+  // 물려받을 문서: 고른 묶음의 다른 판(학년도가 큰 것부터). 명세 16절 7번의 기본값을 맨 앞에
+  const inheritOptions = () => {
+    const rows = memberRows(load.data?.review?.candidates?.group ?? [], draftRef.current, known)
+      .filter((row) => row.checked)
+      .sort((a, b) => (b.academicYear ?? 0) - (a.academicYear ?? 0))
+    const preferred = load.data?.review?.candidates?.notesInheritedFrom?.documentId
+    return [...rows].sort((a, b) => (b.documentId === preferred) - (a.documentId === preferred))
+  }
+
+  const pickInherit = async (fromDocumentId) => {
+    setInherit({ status: 'loading' })
+    try {
+      const result = await getInheritedNotes(documentId, fromDocumentId)
+      if (!aliveRef.current) return
+      setInherit({
+        status: 'confirm', result,
+        changes: countInheritChanges(notes, result),
+        unmatched: result?.unmatchedTables?.length ?? 0,
+      })
+    } catch (error) {
+      if (aliveRef.current) setInherit({ status: 'error', error: error.message })
+    }
+  }
+
+  const confirmInherit = () => {
+    if (inherit.result) editNotes(applyInherited(notes, inherit.result))
+    setInherit({ status: 'idle' })
+  }
+
+  const uploadOriginal = async (file) => {
+    setUpload({ status: 'loading', error: '' })
+    try {
+      await uploadOriginalFile(documentId, file)
+      if (!aliveRef.current) return
+      setUpload({ status: 'idle', error: '' })
+      await fetchReview({ silent: true })
+    } catch (error) {
+      if (aliveRef.current) setUpload({ status: 'error', error: error.message })
+    }
+  }
+
   if (load.status === 'loading' && !load.data) {
     return <p className="rev-state">검토를 불러오는 중이에요.</p>
   }
@@ -342,6 +394,23 @@ function ReviewScreen({ documentId, onNavigate }) {
         onRevert={runRevert}
         onRetryApply={openPreview}
         onSyncIndex={() => syncDocuments([documentId])}
+        notesTab={(
+          <NotesTab
+            tables={tables}
+            tablesError={load.data?.tablesError ?? null}
+            notes={notes}
+            editable={load.data?.editable?.notes !== false && save.status !== 'stale'}
+            inheritOptions={inherit.status === 'idle' ? [] : inheritOptions()}
+            inherit={inherit}
+            upload={upload}
+            onNotesChange={editNotes}
+            onInheritOpen={() => setInherit({ status: 'pick' })}
+            onInheritPick={pickInherit}
+            onInheritConfirm={confirmInherit}
+            onInheritCancel={() => setInherit({ status: 'idle' })}
+            onUploadOriginal={uploadOriginal}
+          />
+        )}
         groupTab={{
           known,
           search,
@@ -374,6 +443,7 @@ function ReviewScreen({ documentId, onNavigate }) {
         />
       )}
       <FirstVisitGuide screen="review" rootRef={rootRef} ready={load.status === 'done'} />
+      {tab === 'notes' && <FirstVisitGuide screen="notes" rootRef={rootRef} ready={load.status === 'done' && tables.length > 0} />}
     </div>
   )
 }
