@@ -8,6 +8,10 @@ import {
   groupWarnings,
   mismatchDocumentIds,
   revertBlockReason,
+  appliedText,
+  changeList,
+  tabReasonText,
+  warningText,
   summarizePreview,
   yearRows,
 } from './groupView.js'
@@ -119,14 +123,42 @@ test('반영 실패 글: 서버 문구에 막는 반영 번호를 붙인다', ()
   assert.equal(changeErrorText(new Error('서버와 통신하지 못했습니다.')), '서버와 통신하지 못했습니다.')
 })
 
-test('되돌리기 막힘 까닭', () => {
-  assert.equal(revertBlockReason({ status: 'APPLIED', kind: 'MOVE', revertible: true }), null)
-  assert.equal(revertBlockReason({ status: 'APPLIED', kind: 'IMPORT', revertible: false }), '되돌리지 않는 종류예요.')
-  assert.equal(revertBlockReason({ status: 'REVERTED', kind: 'MOVE', revertible: false }), '이미 되돌렸어요.')
-  assert.equal(revertBlockReason({ status: 'APPLYING', kind: 'MOVE', revertible: false }), '반영하고 있어요.')
-  assert.equal(revertBlockReason({ status: 'FAILED', kind: 'MOVE', revertible: false }), '실패해서 바뀐 것이 없어요.')
-  assert.equal(revertBlockReason({ status: 'MISMATCH', kind: 'MOVE', revertible: false }), '색인을 먼저 맞춰 주세요.')
-  assert.equal(revertBlockReason({ status: 'APPLIED', kind: 'MOVE', revertible: false }), '더 최근 반영이 있어요.')
+test('되돌리기 막힘 까닭: 서버의 revertBlockedReason 코드', () => {
+  assert.equal(revertBlockReason({ revertible: true, revertBlockedReason: null }), null)
+  const cases = {
+    KIND_NOT_REVERTIBLE: '되돌리지 않는 종류예요.',
+    APPLYING: '반영하고 있어요.',
+    ALREADY_REVERTED: '이미 되돌렸어요.',
+    FAILED: '실패해서 바뀐 것이 없어요.',
+    MISMATCH: '색인을 먼저 맞춰 주세요.',
+    NOT_LATEST: '더 최근 반영이 있어요.',
+  }
+  Object.entries(cases).forEach(([code, text]) => {
+    // kind, status로 짐작하지 않고 코드만 본다
+    assert.equal(revertBlockReason({ kind: 'MOVE', status: 'APPLIED', revertible: false, revertBlockedReason: code }), text)
+  })
+  assert.equal(revertBlockReason({ kind: 'MOVE', status: 'APPLIED', revertible: false }), '되돌릴 수 없어요.')
+})
+
+test('최근 반영 목록은 { changes, total, page, size }에서 읽는다', () => {
+  const entry = { id: 8, kind: 'MOVE', status: 'APPLIED', revertible: true, revertBlockedReason: null }
+  assert.deepEqual(changeList({ changes: [entry], total: 1, page: 0, size: 5 }), [entry])
+  assert.deepEqual(changeList(null), [])
+})
+
+test('미리 보기 경고: YEAR_MISSING은 문서 이름으로', () => {
+  const warning = { code: 'YEAR_MISSING', groupKey: '가나대학 학사일정', documentId: 600 }
+  assert.equal(warningText(warning, { 600: '가나대학 학사일정 별첨' }), '가나대학 학사일정 별첨에 학년도가 없어요.')
+  assert.equal(warningText(warning), '문서 600에 학년도가 없어요.')
+  assert.equal(warningText({ ...warning, message: '서버 문구' }), '서버 문구')
+})
+
+test('탭 안 뜨는 까닭: 판 찾기 이름과 검사 코드가 같은 글', () => {
+  assert.equal(tabReasonText('YEAR_MISSING'), tabReasonText('NO_YEAR'))
+  assert.equal(tabReasonText('NO_OTHER_YEAR'), tabReasonText('NO_OTHER_YEAR_DOC'))
+  ;['NO_GROUP', 'YEAR_MISSING', 'REVIEW_PENDING', 'NO_OTHER_YEAR', 'NO_MATCH', 'MULTI_MATCH_IN_YEAR'].forEach((code) => {
+    assert.notEqual(tabReasonText(code), code, code)
+  })
 })
 
 test('색인 어긋남 문서', () => {
@@ -138,4 +170,15 @@ test('색인 어긋남 문서', () => {
     [621],
   )
   assert.deepEqual(mismatchDocumentIds(null), [])
+})
+
+test('반영 뒤 한 줄: 기록의 preview(미리 보기 전체)에서 표 수를 센다', () => {
+  // backend GET /api/admin/changes/{id}의 preview 칸 모양
+  const change = { id: 8, status: 'APPLIED', preview: {
+    tablesBefore: 4, tablesAfter: 4, unchanged: 2, groups: [], warnings: [],
+    gained: [{ documentId: 17, tableNumber: 1, title: '학사일정', years: [2026, 2025] }],
+    lost: [{ documentId: 15, tableNumber: 1, title: '학사일정', years: [2026, 2025], reason: 'MULTI_MATCH_IN_YEAR' }],
+  } }
+  assert.equal(appliedText(change), '반영했어요. 해 탭 생김 1, 사라짐 1')
+  assert.equal(appliedText({ preview: null }), '반영했어요. 해 탭 생김 0, 사라짐 0')
 })

@@ -101,6 +101,7 @@ export const SAMPLE_CHECK_RUN = {
   error: '',
   result: {
     checkId: 44, scope: 'GROUP', target: '가나대학 장학금 안내', status: 'DONE',
+    startedAt: '2026-12-06T14:40:00', finishedAt: '2026-12-06T14:40:02', progress: null,
     items: [
       { item: 'SAME_YEAR_MULTI', level: 'WARN', count: 1, rows: [
         { groupKey: '가나대학 장학금 안내', academicYear: 2026, documentIds: [912, 515], primaryDocumentId: null, tablesLosingTab: 2 },
@@ -135,12 +136,24 @@ export const SAMPLE_GROUP_DETAIL = {
     { documentId: 590, originalName: '가나대학_2025_학사일정.pdf', academicYear: 2025, yearPrimary: false,
       reviewStatus: null, searchExcluded: true, postedAt: '2025-01-07', tableCount: 2, lastChangeStatus: null },
   ],
+  years: [
+    { academicYear: 2026, documentIds: [620, 621], primaryDocumentId: null, multi: true },
+    { academicYear: 2025, documentIds: [590], primaryDocumentId: null, multi: false },
+  ],
   tabs: { tablesWithTabs: 0, tablesWithoutTabs: 6, reasons: { MULTI_MATCH_IN_YEAR: 4, NO_MATCH: 2 } },
 }
 
 export const SAMPLE_GROUP_CHANGES = [
-  { id: 302, kind: 'MOVE', status: 'APPLIED', revertible: true, createdAt: '2026-12-06T14:40:10' },
-  { id: 290, kind: 'IMPORT', status: 'APPLIED', revertible: false, createdAt: '2026-12-05T10:00:00' },
+  {
+    id: 302, kind: 'MOVE', status: 'APPLIED', method: 'METADATA', error: null, revertsChangeId: null,
+    createdAt: '2026-12-06T14:40:10', finishedAt: '2026-12-06T14:40:14', createdBy: 'admin',
+    revertible: true, revertBlockedReason: null, preview: null, notesLedgerMissing: {},
+  },
+  {
+    id: 290, kind: 'IMPORT', status: 'APPLIED', method: 'DB_ONLY', error: null, revertsChangeId: null,
+    createdAt: '2026-12-05T10:00:00', finishedAt: '2026-12-05T10:00:01', createdBy: 'admin',
+    revertible: false, revertBlockedReason: 'KIND_NOT_REVERTIBLE', preview: null, notesLedgerMissing: {},
+  },
 ]
 
 // 미리 보기(명세 6-7절). 대표 문서를 고르면 2026학년도 표 둘에 해 탭이 생기고 표 하나는 사라지는 예
@@ -150,13 +163,17 @@ export const SAMPLE_PREVIEW = {
     { documentId: 620, tableNumber: 1, title: '주요 일정', years: [2026, 2025] },
     { documentId: 620, tableNumber: 2, title: '신청 기간', years: [2026, 2025] },
   ],
-  lost: [{ documentId: 621, tableNumber: 1, title: '주요 일정', years: [2026, 2025] }],
+  lost: [{ documentId: 621, tableNumber: 1, title: '주요 일정', years: [2026, 2025], reason: 'MULTI_MATCH_IN_YEAR' }],
   unchanged: 0,
   groups: [{ groupKey: '가나대학 학사일정', documentsBefore: 3, documentsAfter: 3 }],
-  warnings: [{ code: 'YEAR_MISSING', groupKey: '가나대학 학사일정', academicYear: null, message: '가나대학 학사일정에 학년도가 빈 문서가 있어요.' }],
+  warnings: [{
+    code: 'YEAR_MISSING', groupKey: '가나대학 학사일정', documentId: 600,
+    message: '가나대학 학사일정 별첨에 학년도가 없어 해 탭에 들지 않아요.',
+  }],
 }
 
 export const SAMPLE_DOCUMENT_NAMES = {
+  600: '가나대학 학사일정 별첨',
   620: '가나대학_2026_학사일정.pdf',
   621: '2026 학사일정 공지',
 }

@@ -11,7 +11,9 @@ import {
   saveDocumentReview,
   uploadOriginalFile,
 } from '../../../services/adminReviewApi.js'
-import { getChange, getCheck, revertChange, runCheck, syncIndex } from '../../../services/adminChecksApi.js'
+import { getChange, revertChange, syncIndex } from '../../../services/adminChecksApi.js'
+import { runCheckToEnd } from '../checkRunner.js'
+import { changeErrorText } from '../groups/groupView.js'
 import { FirstVisitGuide } from '../guide/FirstVisitGuide.jsx'
 import { PreviewSheet } from '../preview/PreviewSheet.jsx'
 import { buildCheckRequest, CHECK_ITEMS, defaultCheckScope } from './reviewChecks.js'
@@ -110,7 +112,8 @@ function ReviewScreen({ documentId, onNavigate }) {
       if (aliveRef.current) setSave({ status: 'saving', error: '' })
       try {
         const saved = await saveDocumentReview(documentId, buildDraftBody(documentId, value, versionRef.current, decision))
-        versionRef.current = saved?.draftVersion ?? versionRef.current + 1
+        // PUT 응답은 GET과 같은 검토 화면 전체다(새 판 번호는 review.draftVersion)
+        versionRef.current = saved?.review?.draftVersion ?? versionRef.current + 1
         if (draftRef.current === value) dirtyRef.current = false
         if (aliveRef.current) setSave({ status: dirtyRef.current ? 'pending' : 'saved', error: '' })
         return saved
@@ -226,8 +229,10 @@ function ReviewScreen({ documentId, onNavigate }) {
       if (!aliveRef.current || !change) return
       finishChange(change, 'applied')
       await fetchReview({ silent: true })
+      // backend는 반영 뒤 검사를 돌리지 않으므로 화면이 이 문서(묶음이 있으면 그 묶음)를 검사한다
+      if (change.status === 'APPLIED' && aliveRef.current) await runChecks()
     } catch (error) {
-      if (aliveRef.current) setApply({ status: 'failed', error: error.message })
+      if (aliveRef.current) setApply({ status: 'failed', error: changeErrorText(error) })
     }
   }
 
@@ -242,7 +247,7 @@ function ReviewScreen({ documentId, onNavigate }) {
       finishChange(change, 'reverted')
       await fetchReview({ silent: true })
     } catch (error) {
-      if (aliveRef.current) setApply({ status: 'failed', change: apply.change, error: error.message })
+      if (aliveRef.current) setApply({ status: 'failed', change: apply.change, error: changeErrorText(error) })
     }
   }
 
@@ -272,16 +277,15 @@ function ReviewScreen({ documentId, onNavigate }) {
     const scope = checkScope ?? defaultCheckScope(groupKey)
     setCheckRun((current) => ({ status: 'running', result: current.result, error: '' }))
     try {
-      const started = await runCheck(buildCheckRequest({ scope, documentId, groupKey, items: checkItems }))
-      for (;;) {
-        if (!aliveRef.current) return
-        const result = await getCheck(started.checkId)
-        if (result?.status !== 'RUNNING') {
-          setCheckRun({ status: 'done', result, error: '' })
-          return
-        }
-        setCheckRun({ status: 'running', result, error: '' })
-        await wait(CHANGE_POLL_MS)
+      const result = await runCheckToEnd(buildCheckRequest({ scope, documentId, groupKey, items: checkItems }), {
+        isAlive: () => aliveRef.current,
+        onProgress: (progress) => setCheckRun({ status: 'running', result: progress, error: '' }),
+      })
+      if (!result || !aliveRef.current) return
+      if (result.status === 'FAILED') {
+        setCheckRun({ status: 'error', result: null, error: '검사하지 못했어요. 다시 검사해 주세요.' })
+      } else {
+        setCheckRun({ status: 'done', result, error: '' })
       }
     } catch (error) {
       if (aliveRef.current) setCheckRun({ status: 'error', result: null, error: error.message })

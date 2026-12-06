@@ -123,8 +123,14 @@ export function buildDraftBody(documentId, draft, draftVersion, decision) {
     academicYear: draft.academicYear ?? null,
     yearPrimary: Boolean(groupKey && draft.academicYear != null && draft.yearPrimary),
     searchable: draft.searchable !== false,
-    notes: draft.notes ?? null,
+    notes: notesBody(draft.notes),
   }
+}
+
+// 초안 주석은 서버 칸(afterReviewed, beforeReviewed, tables)만 보낸다. checkedTables(확인함 표)는 화면에만 있다
+function notesBody(notes) {
+  if (!notes) return null
+  return { afterReviewed: Boolean(notes.afterReviewed), beforeReviewed: Boolean(notes.beforeReviewed), tables: notes.tables ?? {} }
 }
 
 // 오류 코드(명세 6-0절). code가 없는 응답(검증 실패, 옛 backend)은 HTTP 상태로 가른다

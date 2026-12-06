@@ -13,6 +13,8 @@ import { PreviewSheet } from '../preview/PreviewSheet.jsx'
 import { GroupChangeSheet } from './GroupChangeSheet.jsx'
 import { GroupsView } from './GroupsView.jsx'
 import { buildPrimaryChange, CHANGE_SHEET_TITLES } from './groupChanges.js'
+import { runCheckToEnd } from '../checkRunner.js'
+import { checkSummaryText } from '../review/reviewChecks.js'
 import { changeErrorText, changeList, errorCode } from './groupView.js'
 import './admin-groups.css'
 
@@ -140,10 +142,29 @@ export default function GroupsSection({ params, onNavigate }) {
     return { id: changeId, status: 'APPLYING' }
   }
 
+  // backend는 반영 뒤 검사를 돌리지 않으므로 반영이 끝난 묶음을 화면이 검사하고 알림에 한 줄을 붙인다
+  const checkAfterApply = (checkGroupKey, successText) => {
+    if (!checkGroupKey) return
+    setNotice({ text: `${successText} 검사하고 있어요.` })
+    runCheckToEnd({ scope: 'GROUP', groupKey: checkGroupKey, documentId: null, items: [] }, {
+      isAlive: () => mountedRef.current,
+    })
+      .then((result) => {
+        if (!result || !mountedRef.current) return
+        setNotice((current) => (current?.text?.startsWith(successText) ? { text: `${successText} ${checkSummaryText(result)}` } : current))
+      })
+      .catch(() => {
+        if (mountedRef.current) {
+          setNotice((current) => (current?.text?.startsWith(successText) ? { text: `${successText} 검사하지 못했어요.` } : current))
+        }
+      })
+  }
+
   const finishChange = (result, { successText, nextGroupKey = groupKey }) => {
     if (!mountedRef.current || !result) return false
     if (result.status === 'APPLIED') {
       setNotice({ text: successText })
+      checkAfterApply(nextGroupKey, successText)
     } else if (result.status === 'MISMATCH') {
       setNotice({ tone: 'error', text: '반영했지만 색인이 DB와 어긋났어요. 「색인 맞추기」를 눌러 주세요.' })
     } else if (result.status === 'APPLYING') {

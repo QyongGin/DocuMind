@@ -3,6 +3,7 @@
 import { reviewStatusLabel } from '../documents/documentStatus.js'
 import { ChecksTab } from './ChecksTab.jsx'
 import { GroupYearTab } from './GroupYearTab.jsx'
+import { appliedText } from '../groups/groupView.js'
 import './admin-review.css'
 
 const noop = () => {}
@@ -76,11 +77,9 @@ function ApplyLine({ apply, onRevert, onShowChecks, onRetryApply, onSyncIndex })
     case 'reverting':
       return <p className="rev-notice" aria-live="polite">되돌리는 중이에요.</p>
     case 'applied': {
-      const gained = apply.change?.preview?.gained ?? 0
-      const lost = apply.change?.preview?.lost ?? 0
       return (
         <div className="rev-notice" aria-live="polite">
-          <span>반영했어요. 해 탭 생김 {gained}, 사라짐 {lost}</span>
+          <span>{appliedText(apply.change)}</span>
           <div className="rev-actions">
             {apply.change?.revertible && <button type="button" className="rev-button" onClick={onRevert}>되돌리기</button>}
             <button type="button" className="rev-button" onClick={onShowChecks}>검사 보기</button>

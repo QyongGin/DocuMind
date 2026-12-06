@@ -1,5 +1,5 @@
 // 「검사」 탭(명세 9-3-3절). 그리기만 한다: 범위와 항목을 고르고, 결과 줄에서 고칠 곳으로 간다.
-import { CHECK_ITEMS, CHECK_SCOPES, checkLabel, checkRowLinks, checkRowText } from './reviewChecks.js'
+import { CHECK_ITEMS, CHECK_SCOPES, checkLabel, checkRowLinks, checkRowText, checkTargetText } from './reviewChecks.js'
 
 const noop = () => {}
 
@@ -142,7 +142,7 @@ export function ChecksTab({
 
       {run.result?.items && (
         <section className="rev-block" data-guide="chk-4" aria-labelledby="rev-check-result-title">
-          <h3 id="rev-check-result-title">결과{run.result.target ? `: ${run.result.target}` : ''}</h3>
+          <h3 id="rev-check-result-title">결과{checkTargetText(run.result) ? `: ${checkTargetText(run.result)}` : ''}</h3>
           <ul className="rev-check-items">
             {run.result.items.map((item) => (
               <ResultItem
