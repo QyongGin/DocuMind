@@ -1,0 +1,303 @@
+/* 문서 관리 화면(명세 9-2절). 색은 관리자 화면 변수(App.css :root)를 쓴다. */
+
+.admin-documents {
+  color-scheme: light;
+  min-width: 0;
+}
+
+.admin-documents .admin-primary-button,
+.admin-documents .admin-ghost-button {
+  min-height: 40px;
+}
+
+.doc-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 9999px;
+  color: var(--ink);
+  background: #ffffff;
+  font-size: 14px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.doc-button:hover:not(:disabled) {
+  border-color: var(--action-blue);
+  color: var(--action-blue);
+}
+
+.doc-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.doc-button--primary {
+  border-color: var(--action-blue);
+  color: #ffffff;
+  background: var(--action-blue);
+}
+
+.doc-button--primary:hover:not(:disabled) {
+  color: #ffffff;
+  background: var(--action-blue-strong);
+}
+
+.doc-button--line {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.doc-button--danger {
+  color: #b42318;
+  border-color: #f1d3d0;
+}
+
+/* doc-1 맨 위 할 일 */
+.doc-todo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--action-blue-soft);
+}
+
+.doc-todo strong {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+/* doc-3 거르기 */
+.doc-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.doc-filters__chips,
+.doc-filters__inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.doc-chip {
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 9999px;
+  color: var(--ink-muted);
+  background: #ffffff;
+  font-size: 14px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.doc-chip--active {
+  border-color: var(--action-blue);
+  color: var(--action-blue);
+  background: var(--action-blue-soft);
+}
+
+.doc-input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  color: var(--ink);
+  background: #ffffff;
+  font: inherit;
+  font-size: 14px;
+}
+
+.doc-filters__inputs input.doc-input {
+  width: 200px;
+}
+
+/* doc-4 목록 */
+.doc-list ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.doc-row__main {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.doc-row__name {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.doc-row__status {
+  font-weight: 700;
+}
+
+.doc-row__status--action {
+  color: var(--action-blue);
+}
+
+.doc-row__status--danger {
+  color: var(--danger);
+}
+
+.doc-row__status--muted {
+  color: var(--ink);
+}
+
+.doc-row__group {
+  overflow-wrap: anywhere;
+}
+
+.doc-row__group--empty {
+  color: var(--ink-soft);
+}
+
+.doc-row__error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* doc-5 반영 알림 */
+.doc-row__mismatch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-self: start;
+  color: var(--danger);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.doc-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.doc-row__wide-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.doc-row__more {
+  display: none;
+  position: relative;
+}
+
+.doc-row__more summary {
+  list-style: none;
+}
+
+.doc-row__more summary::-webkit-details-marker {
+  display: none;
+}
+
+.doc-row__more-menu {
+  position: absolute;
+  min-width: 128px;
+  z-index: 2;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.doc-state {
+  margin: 0;
+  padding: 32px 0;
+  color: var(--ink-muted);
+  font-size: 15px;
+  text-align: center;
+}
+
+.doc-state--error {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+
+.doc-state--error p {
+  margin: 0;
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .doc-filters__inputs,
+  .doc-filters__inputs input.doc-input,
+  .doc-filters__inputs select.doc-input {
+    width: 100%;
+  }
+
+  .doc-filters__inputs .doc-input {
+    flex: 1 1 100%;
+  }
+
+  .doc-row {
+    align-items: flex-start;
+  }
+
+  .doc-row__wide-actions {
+    display: none;
+  }
+
+  .doc-row__more {
+    display: block;
+  }
+
+  .doc-row__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
