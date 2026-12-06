@@ -44,6 +44,8 @@ frontend/.env.local
 backend/.gradle/
 backend/build/
 backend/out/
+# 로컬 실행의 원본 파일 보관 폴더(document.storage.dir)
+backend/data/
 backend/.idea/
 backend/**/*.class
 *.jar

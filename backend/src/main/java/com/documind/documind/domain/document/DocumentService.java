@@ -4,12 +4,20 @@ import com.documind.documind.domain.auth.User;
 import com.documind.documind.domain.auth.UserRepository;
 import com.documind.documind.domain.category.Category;
 import com.documind.documind.domain.category.CategoryRepository;
+import com.documind.documind.domain.document.change.DocumentChange;
+import com.documind.documind.domain.document.change.DocumentLatestChangeRepository;
+import com.documind.documind.domain.document.notes.NotesLedger;
+import com.documind.documind.domain.document.notes.NotesLedgerRepository;
+import com.documind.documind.domain.document.review.DocumentReview;
+import com.documind.documind.domain.document.review.DocumentReviewRepository;
 import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.DuplicateDocumentException;
 import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentMetadata;
 import com.documind.documind.global.infra.fastapi.FastApiUploadResponse;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -31,6 +39,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +60,11 @@ public class DocumentService {
     private final CategoryRepository categoryRepository;
     private final FastApiClient fastApiClient;
     private final DocumentProcessingService documentProcessingService;
+    private final DocumentFileStorage documentFileStorage;
+    private final DocumentReviewRepository documentReviewRepository;
+    private final NotesLedgerRepository notesLedgerRepository;
+    private final DocumentLatestChangeRepository documentLatestChangeRepository;
+    private final ObjectMapper objectMapper;
 
     @Value("${document.processing.async-enabled:false}")
     private boolean asyncProcessingEnabled;
@@ -137,6 +151,33 @@ public class DocumentService {
     @Transactional
     public DocumentUploadResponse upload(MultipartFile file, Long categoryId, DocumentSource source,
                                          DocumentOrigin origin, DocumentEdition edition, String username) {
+        return upload(file, categoryId, source, origin, edition, false, username);
+    }
+
+    /**
+     * 문서를 올린다. 검토 모드면 관리자 검토를 거친 뒤에만 검색에 나온다(#349).
+     *
+     * <p>검토 모드({@code review=true}, 관리자 화면): 원본을 보관 폴더에 남기고(처리 뒤 지우지 않음), 검토 대기와 검색 제외로
+     * 저장한다. 받은 묶음 값은 DB에 넣지 않고 열린 검토의 초안 {@code groupKey}로 둔다(검토 전 문서가 해 탭에 끼지 않게).
+     * AI 서버에는 검색 제외로만 보내고 묶음 값과 주석 대장은 보내지 않는다.</p>
+     *
+     * <p>일반 모드({@code review=false}, 업로드 도구의 대량 업로드): 지금처럼 바로 검색에 들어간다. 묶음 값이 있으면
+     * AI 서버에도 넘긴다.</p>
+     *
+     * @param file       업로드할 파일 (PDF/HWP/HWPX/DOCX/PPTX/XLSX/HTML)
+     * @param categoryId 연결할 카테고리 PK. 미분류면 null
+     * @param source     문서 대장 정보. 없으면 {@link DocumentSource#EMPTY}
+     * @param origin     게시 정보. 없으면 {@link DocumentOrigin#EMPTY}
+     * @param edition    판 정보. 없으면 {@link DocumentEdition#EMPTY}
+     * @param review     참이면 검토 모드
+     * @param username   업로드한 관리자 계정명
+     * @return 업로드 결과 (document_id, 파일명, 파일 크기, 청크 수, 검토 상태, 원본 보관 여부)
+     * @throws CustomException 형식이 틀리거나 같은 파일이 있으면(DUPLICATE_DOCUMENT, 409) 실패
+     */
+    @Transactional
+    public DocumentUploadResponse upload(MultipartFile file, Long categoryId, DocumentSource source,
+                                         DocumentOrigin origin, DocumentEdition edition, boolean review,
+                                         String username) {
         long processingStartNanos = System.nanoTime();
 
         // 파일 형식 검증: 브라우저 MIME 대신 확장자 + 파일 앞부분 서명으로 확인한다
@@ -171,24 +212,32 @@ public class DocumentService {
         );
         document.applyOrigin(origin);
         document.applyEdition(edition);
+        if (review) {
+            document.markPendingReview();
+        }
         saveNewDocument(document);
+        if (review) {
+            keepOriginal(document, file);
+            openReview(document.getId(), edition.groupKey());
+        }
         FastApiDocumentMetadata metadata = toFastApiMetadata(document);
 
         if (asyncProcessingEnabled) {
-            Path tempFilePath = copyToTempFile(file, extension);
-            processAfterCommit(tempFilePath, originalName, document.getId(), metadata, processingStartNanos);
-            return DocumentUploadResponse.builder()
-                    .documentId(document.getId())
-                    .originalName(document.getOriginalName())
-                    .fileSize(document.getFileSize())
-                    .chunkCount(document.getChunkCount())
-                    .processingDurationMs(document.getProcessingDurationMs())
-                    .processingStatus(document.getProcessingStatus())
-                    .build();
+            if (review) {
+                Path storedFilePath = documentFileStorage.resolve(document.getStoredFilePath());
+                processAfterCommit(storedFilePath, true, originalName, document.getId(), metadata, processingStartNanos);
+            } else {
+                Path tempFilePath = copyToTempFile(file, extension);
+                processAfterCommit(tempFilePath, false, originalName, document.getId(), metadata, processingStartNanos);
+            }
+            return toUploadResponse(document);
         }
 
         completeSynchronously(file, document, metadata, processingStartNanos);
+        return toUploadResponse(document);
+    }
 
+    private DocumentUploadResponse toUploadResponse(Document document) {
         return DocumentUploadResponse.builder()
                 .documentId(document.getId())
                 .originalName(document.getOriginalName())
@@ -196,7 +245,68 @@ public class DocumentService {
                 .chunkCount(document.getChunkCount())
                 .processingDurationMs(document.getProcessingDurationMs())
                 .processingStatus(document.getProcessingStatus())
+                .reviewStatus(document.getReviewStatus())
+                .hasStoredFile(document.hasStoredFile())
                 .build();
+    }
+
+    // 원본을 보관 폴더에 남기고 위치를 기록한다. 이 트랜잭션이 롤백되면(AI 서버 실패 등) 남긴 파일도 지운다
+    private void keepOriginal(Document document, MultipartFile file) {
+        Long documentId = document.getId();
+        document.storeOriginal(documentFileStorage.store(documentId, document.getFileName(), file));
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    documentFileStorage.deleteDocumentFiles(documentId);
+                }
+            }
+        });
+    }
+
+    // 검토 대기 문서의 열린 검토. 받은 묶음 값은 초안에만 둔다(후보 만들기는 초안의 빈 칸만 채운다)
+    private void openReview(Long documentId, String groupKey) {
+        DocumentReview review = DocumentReview.open(documentId, DocumentReview.Method.RULE);
+        if (groupKey != null) {
+            review.saveDraft(toJson(Map.of("groupKey", groupKey)), review.getDraftVersion());
+        }
+        documentReviewRepository.save(review);
+    }
+
+    private String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("검토 초안을 JSON으로 만들지 못했습니다.", e);
+        }
+    }
+
+    /**
+     * 원본이 서버에 없는 문서에 원본 파일을 붙인다(#349). 내용 해시(SHA-256)가 문서의 해시와 같은 파일만 받고,
+     * 다시 색인하지 않는다. 이미 원본이 있으면 그대로 둔다.
+     *
+     * @param documentId 문서 PK
+     * @param file       올린 파일
+     * @return 문서 번호와 원본 보관 여부
+     * @throws CustomException 문서가 없으면 DOCUMENT_NOT_FOUND, 형식이 틀리면 INVALID_FILE_TYPE,
+     *                         내용이 다르면 ORIGINAL_FILE_MISMATCH
+     */
+    @Transactional
+    public DocumentFileResponse attachOriginal(Long documentId, MultipartFile file) {
+        Document document = documentRepository.findByIdAndIsActiveTrue(documentId)
+                .orElseThrow(() -> new CustomException(ErrorCode.DOCUMENT_NOT_FOUND));
+        resolveFileType(file);
+        if (!Objects.equals(document.getContentSha256(), sha256Of(file))) {
+            throw new CustomException(ErrorCode.ORIGINAL_FILE_MISMATCH);
+        }
+        if (!hasOriginalOnDisk(document)) {
+            keepOriginal(document, file);
+        }
+        return new DocumentFileResponse(document.getId(), document.hasStoredFile());
+    }
+
+    private boolean hasOriginalOnDisk(Document document) {
+        return document.hasStoredFile() && Files.exists(documentFileStorage.resolve(document.getStoredFilePath()));
     }
 
     // 확장자로 형식을 정하고, 파일 앞부분 서명이 그 형식과 맞는지 확인한다(예: .hwp인데 PDF 내용이면 거절)
@@ -262,7 +372,9 @@ public class DocumentService {
                 source.academicYear(),
                 category != null ? category.getId() : null,
                 category != null ? category.getName() : null,
-                document.isSearchExcluded()
+                document.isSearchExcluded(),
+                document.getGroupKey(),
+                null
         );
     }
 
@@ -292,8 +404,10 @@ public class DocumentService {
         }
     }
 
+    // storedOriginal: 보관한 원본이면 처리 뒤에도 남기고 롤백 정리는 keepOriginal이 맡는다. 임시 파일이면 처리 뒤 지운다
     private void processAfterCommit(
-            Path tempFilePath,
+            Path filePath,
+            boolean storedOriginal,
             String originalName,
             Long documentId,
             FastApiDocumentMetadata metadata,
@@ -303,13 +417,18 @@ public class DocumentService {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                documentProcessingService.processAsync(tempFilePath, filename, documentId, metadata, processingStartNanos);
+                if (storedOriginal) {
+                    documentProcessingService.processStoredAsync(filePath, filename, documentId, metadata,
+                            processingStartNanos);
+                    return;
+                }
+                documentProcessingService.processAsync(filePath, filename, documentId, metadata, processingStartNanos);
             }
 
             @Override
             public void afterCompletion(int status) {
-                if (status != STATUS_COMMITTED) {
-                    deleteTempFile(tempFilePath);
+                if (status != STATUS_COMMITTED && !storedOriginal) {
+                    deleteTempFile(filePath);
                 }
             }
         });
@@ -384,9 +503,22 @@ public class DocumentService {
      */
     @Transactional(readOnly = true)
     public List<DocumentListResponse> list() {
-        return documentRepository.findAllByIsActiveTrueOrderByCreatedAtDesc()
+        List<Document> documents = documentRepository.findAllByIsActiveTrueOrderByCreatedAtDesc();
+        if (documents.isEmpty()) {
+            return List.of();
+        }
+        // 대장 여부와 최근 반영 상태는 문서 번호 목록으로 한 번씩 모아 읽는다(문서마다 읽지 않음)
+        List<Long> ids = documents.stream().map(Document::getId).toList();
+        Set<Long> withLedger = notesLedgerRepository.findAllByDocumentIdIn(ids).stream()
+                .map(NotesLedger::getDocumentId)
+                .collect(Collectors.toSet());
+        Map<Long, DocumentChange.Status> lastChangeStatus = documentLatestChangeRepository.findLatestStatuses(ids)
                 .stream()
-                .map(DocumentListResponse::from)
+                .collect(Collectors.toMap(DocumentLatestChangeRepository.LatestChangeStatus::getDocumentId,
+                        DocumentLatestChangeRepository.LatestChangeStatus::getStatus, (first, same) -> first));
+        return documents.stream()
+                .map(document -> DocumentListResponse.from(document, withLedger.contains(document.getId()),
+                        lastChangeStatus.get(document.getId())))
                 .collect(Collectors.toList());
     }
 

@@ -16,4 +16,8 @@ public class DocumentUploadResponse {
     private int chunkCount;
     private Long processingDurationMs;
     private DocumentProcessingStatus processingStatus;
+    /** 관리자 검토 상태. 검토 모드로 올리면 PENDING, 아니면 null */
+    private DocumentReviewStatus reviewStatus;
+    /** 서버에 원본 파일을 보관했는지 */
+    private boolean hasStoredFile;
 }

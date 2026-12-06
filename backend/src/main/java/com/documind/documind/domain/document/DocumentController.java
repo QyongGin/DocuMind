@@ -28,6 +28,9 @@ public class DocumentController {
      * <p>출처 정보(대장 ID·원래 주소·게시일·학년도)와 게시 정보(사이트·게시판·제목·첨부의 게시글, ADR-0051)는
      * 판 정보(묶음 값, 검색 제외, #299)는 모두 선택이다. 대량 업로드 명령은 대장 값을, 관리자 화면은 '추가 정보(선택)' 입력을 보낸다.
      * 같은 파일이 이미 있으면 409와 기존 문서를 돌려준다.</p>
+     *
+     * <p>{@code review=true}(관리자 화면)면 원본을 보관하고 검토 대기, 검색 제외로 색인한다. 받은 묶음 값은 DB에 넣지 않고
+     * 열린 검토의 초안에 둔다. 기본값 false(업로드 도구의 대량 업로드)는 바로 검색에 들어간다(#349).</p>
      */
     @PostMapping
     public ResponseEntity<ApiResponse<DocumentUploadResponse>> upload(
@@ -45,13 +48,14 @@ public class DocumentController {
             @RequestParam(value = "originParentUrl", required = false) String originParentUrl,
             @RequestParam(value = "groupKey", required = false) String groupKey,
             @RequestParam(value = "searchExcluded", defaultValue = "false") boolean searchExcluded,
+            @RequestParam(value = "review", defaultValue = "false") boolean review,
             @AuthenticationPrincipal String username
     ) {
         DocumentSource source = DocumentSource.of(ledgerId, sourceUrl, sourcePostedAt, academicYear);
         DocumentOrigin origin = new DocumentOrigin(originSite, originSiteName, originBoard, originTitle,
                 originParentTitle, originParentUrl);
         DocumentUploadResponse response = documentService.upload(file, categoryId, source, origin,
-                new DocumentEdition(groupKey, searchExcluded), username);
+                new DocumentEdition(groupKey, searchExcluded), review, username);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
