@@ -12,8 +12,6 @@
     posted_at     'YYYY-MM-DD' 또는 None
     academic_year, group_key  backend가 지금 가진 값(없으면 None)
     blocks        원문 블록 목록(색인 순서): {text, table_numbers}. 표 번호가 있거나 표 줄이 든 블록이 표 블록이다
-
-공개 함수: title_skeleton, year_candidates, group_review.
 """
 
 from __future__ import annotations
@@ -80,11 +78,6 @@ def title_skeleton(title: str | None) -> str:
     return _NOT_WORD.sub("", text).lower()
 
 
-def _title_grams(title: str | None) -> frozenset:
-    skeleton = title_skeleton(title)
-    return frozenset(skeleton[i:i + 2] for i in range(len(skeleton) - 1))
-
-
 def _jaccard(a: frozenset, b: frozenset) -> float:
     if not a or not b:
         return 0.0
@@ -94,7 +87,8 @@ def _jaccard(a: frozenset, b: frozenset) -> float:
 
 def title_similarity(a: str | None, b: str | None) -> float:
     """두 제목 뼈대의 두 글자 조각 자카드(0~1)."""
-    return _jaccard(_title_grams(a), _title_grams(b))
+    grams = [frozenset(s[i:i + 2] for i in range(len(s) - 1)) for s in (title_skeleton(a), title_skeleton(b))]
+    return _jaccard(*grams)
 
 
 # ---- 블록 ---------------------------------------------------------------------------------------------------
@@ -329,10 +323,6 @@ def _is_renamed(pair: dict, settings: CandidateSettings) -> bool:
 
 
 # ---- 묶음 안 약한 구성원 ------------------------------------------------------------------------------------
-def _post_title(doc: dict) -> str:
-    return doc.get("parent_title") or doc.get("title") or ""
-
-
 def _weak_members(members: list[str], prep: dict, pairs: dict, settings: CandidateSettings) -> list[dict]:
     """묶음 안에서 다른 구성원과 이어지는 신호가 약하거나, 같은 글에 붙었지만 다른 글 갈래와 이어지는 문서."""
     out = []
@@ -362,14 +352,14 @@ def _weak_members(members: list[str], prep: dict, pairs: dict, settings: Candida
 def _misplaced(d: str, prep: dict, pairs: dict, settings: CandidateSettings) -> dict | None:
     """첨부 제목이 자기 글 제목과는 멀고, 갈래가 다른 글(글 제목이 자기 글 제목과 먼 글)의 제목과는 가까운 문서."""
     doc = prep[d]["doc"]
-    mine = _post_title(doc)
+    mine = doc.get("parent_title") or doc.get("title") or ""
     if not doc.get("parent_title") or title_similarity(doc.get("title"), mine) >= settings.weak_title:
         return None
     best, best_o = 0.0, None
     for o, po in prep.items():
         if o == d or (po["post"] is not None and po["post"] == prep[d]["post"]):
             continue
-        theirs = _post_title(po["doc"])
+        theirs = po["doc"].get("parent_title") or po["doc"].get("title") or ""
         if title_similarity(mine, theirs) >= settings.weak_title:
             continue
         t = title_similarity(doc.get("title"), theirs)

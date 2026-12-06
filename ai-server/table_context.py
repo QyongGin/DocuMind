@@ -7,7 +7,8 @@
 - 뒤 줄: 표 청크 끝 표 줄 뒤의 줄과 다음 글 청크. 다음 표 청크나 글자 있는 제목 줄(넣음)에서 멈춘다.
 - 줄은 공백을 지운 글자(key, 대장이 줄을 찾는 열쇠와 같음)가 같으면 한 번만 둔다. 표 줄과 글자 없는 제목 줄은 뺀다.
 - 되풀이 수: 같은 문서의 다른 표 몇 개의 같은 쪽(앞은 앞, 뒤는 뒤) 줄에 똑같이 나오는지. 안내 문구처럼 표마다 붙은 줄을 가린다.
-- 주석 후보: 지금은 기호 규칙(`table_blocks.is_note_line`)만. 후보의 출처를 source에 둔다(규칙이 아니면 None).
+- 주석 후보: 지금은 기호 규칙(`table_blocks.is_note_line`)만. 지금 색인처럼 표 뒤 줄에만 쓴다(표 앞 범례는 후보를 내지 않음).
+  후보의 출처를 source에 둔다(후보가 아니면 None).
 
 순수 함수다. 블록을 색인에서 읽는 일은 `main.py`가 한다. 블록 하나: {chunk_index, text, table_numbers, title}.
 """
@@ -90,10 +91,10 @@ def _lines_after(blocks: list[dict], last: int, last_lines: list[str], last_row:
     return unique
 
 
-def _numbered(lines: list[str]) -> list[dict]:
+def _numbered(lines: list[str], symbol_rule: bool) -> list[dict]:
     out = []
     for n, text in enumerate(lines, start=1):
-        candidate = is_note_line(text)
+        candidate = symbol_rule and is_note_line(text)
         out.append({"n": n, "text": text, "key": _squash(text), "candidate": candidate,
                     "source": SYMBOL_RULE if candidate else None})
     return out
@@ -134,8 +135,8 @@ def table_contexts(blocks: list[dict]) -> list[dict]:
             "title": ordered[first].get("title") or "",
             "head_rows": rows[:HEAD_ROWS],
             "rows_total": len(rows),
-            "lines_before": _numbered(_lines_before(ordered, first, first_lines, first_rows[0])),
-            "lines_after": _numbered(_lines_after(ordered, last, last_lines, last_rows[-1])),
+            "lines_before": _numbered(_lines_before(ordered, first, first_lines, first_rows[0]), symbol_rule=False),
+            "lines_after": _numbered(_lines_after(ordered, last, last_lines, last_rows[-1]), symbol_rule=True),
         })
     _add_repeats(items)
     return items

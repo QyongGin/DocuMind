@@ -124,3 +124,13 @@ def test_line_limits_are_settings():
     assert len(item["lines_before"]) == table_context.BEFORE_MAX == 8
     assert len(item["lines_after"]) == table_context.AFTER_MAX == 14
     assert item["lines_before"][-1]["text"] == "앞 줄 19"
+
+
+def test_symbol_rule_marks_only_lines_after_table():
+    # 지금 색인은 기호 규칙을 표 뒤 줄에만 쓴다. 표 앞 줄(범례)은 기호로 시작해도 규칙 후보가 아니다
+    blocks = [{"chunk_index": 0, "text": "※ 단위: 명\n|가|나|\n|---|---|\n|1|2|\n※ 3월 기준", "table_numbers": [1], "title": ""}]
+    item = table_context.table_contexts(blocks)[0]
+    assert [(line["text"], line["candidate"], line["source"]) for line in item["lines_before"]] == [
+        ("※ 단위: 명", False, None)]
+    assert [(line["text"], line["candidate"], line["source"]) for line in item["lines_after"]] == [
+        ("※ 3월 기준", True, "symbol_rule")]
