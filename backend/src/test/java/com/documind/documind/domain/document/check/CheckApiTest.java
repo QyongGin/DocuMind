@@ -219,7 +219,8 @@ class CheckApiTest {
     }
 
     @Test
-    @DisplayName("색인에만 대장 표시가 있으면 고침은 NOTES_IMPORT다. 앞뒤가 같은 색인 맞추기 대장 항목은 마지막 대장 변경을 가리지 않는다")
+    @DisplayName("색인에만 대장 표시가 있으면 고침은 NOTES_IMPORT다. 바뀐 주석은 대장 넣기와 색인 맞추기 반영을 세지 않고, 앞뒤가 같은 "
+            + "대장 항목은 마지막 대장 변경을 가리지 않는다")
     void notesImportAndSyncItems() throws Exception {
         Document stored = save(CALENDAR, 2026, null);
         Document indexOnly = save(CALENDAR, 2025, null);
@@ -238,6 +239,18 @@ class CheckApiTest {
         itemRepository.save(DocumentChangeItem.of(sync.getId(), stored.getId(), DocumentChangeItem.Field.NOTES_LEDGER,
                 ledger, ledger, DocumentChangeItem.IndexStatus.DONE));
         ledgerRepository.save(NotesLedger.of(stored.getId(), true, false, NotesLedger.Origin.REVIEW, review.getId()));
+        // 대장 넣기와 색인 맞추기는 대장이 없던 문서에 줄이 생겨도 관리자가 주석을 바꾼 것이 아니다
+        Document imported = save(CALENDAR, 2024, null);
+        Document synced = save(CALENDAR, 2023, null);
+        for (DocumentChange.Kind kind : List.of(DocumentChange.Kind.IMPORT, DocumentChange.Kind.INDEX_SYNC)) {
+            DocumentChange other = DocumentChange.start(kind, DocumentChange.Method.DB_ONLY, "{}", admin.getId());
+            other.markApplied();
+            changeRepository.save(other);
+            Document target = kind == DocumentChange.Kind.IMPORT ? imported : synced;
+            itemRepository.save(DocumentChangeItem.of(other.getId(), target.getId(),
+                    DocumentChangeItem.Field.NOTES_LEDGER, null, ledger, DocumentChangeItem.IndexStatus.DONE));
+            ledgerRepository.save(NotesLedger.of(target.getId(), true, false, NotesLedger.Origin.IMPORTED, null));
+        }
         when(fastApiClient.getIndexSummary(anyLong())).thenAnswer(invocation -> {
             Document document = documentRepository.findById(invocation.getArgument(0)).orElseThrow();
             return summary(document, document.getGroupKey(), true);
@@ -281,8 +294,12 @@ class CheckApiTest {
                 return new FastApiIndexSummaryResponse(id, Map.of("source_blocks", 4), List.of(CALENDAR),
                         List.of(2021), true, false);
             }
-            return id.equals(oldBroken.getId()) ? summary(document, Arrays.asList(CALENDAR, null), false)
-                    : summary(document, CALENDAR, false);
+            if (id.equals(oldBroken.getId())) {
+                // 검색 제외 지난 판: 원문 조각에 묶음 값이 없고(세지 않음) 학년도도 하나가 비었다(센다)
+                return new FastApiIndexSummaryResponse(id, Map.of("source_blocks", 4), Arrays.asList(CALENDAR, null),
+                        Arrays.asList(2024, null), true, false);
+            }
+            return summary(document, CALENDAR, false);
         });
 
         JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR,
@@ -296,9 +313,11 @@ class CheckApiTest {
         assertEquals(4, index.get("count").asInt());
         assertEquals(List.of(String.valueOf(oldBroken.getId()), String.valueOf(gone.getId()),
                 String.valueOf(unread.getId()), String.valueOf(flipped.getId())), texts(index.get("rows"), "documentId"));
-        assertEquals(List.of("GROUP_KEY", "INDEX_MISSING", "INDEX_UNREADABLE", "SEARCH_EXCLUDED"),
+        assertEquals(List.of("ACADEMIC_YEAR", "INDEX_MISSING", "INDEX_UNREADABLE", "SEARCH_EXCLUDED"),
                 texts(index.get("rows"), "field"));
+        assertEquals(CheckService.EXCLUDED_GROUP_NOT_COMPARED, index.get("reason").asText());
         assertTrue(index.get("rows").get(0).get("index").get(1).isNull());
+        assertTrue(texts(index.get("rows"), "field").stream().noneMatch("GROUP_KEY"::equals));
         assertEquals("INDEX_SYNC", index.get("rows").get(1).get("fix").asText());
         assertTrue(index.get("rows").get(2).get("fix").isNull());
 

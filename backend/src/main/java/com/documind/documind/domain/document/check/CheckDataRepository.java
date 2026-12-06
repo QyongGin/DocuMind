@@ -49,14 +49,17 @@ public interface CheckDataRepository extends Repository<Document, Long> {
      * @param documentIds 문서 번호들(비어 있으면 안 됨)
      * @param field       주석 대장 칸
      * @param status      반영 상태(반영됨)
+     * @param excluded    세지 않을 반영 종류(비어 있으면 안 됨)
      * @return 항목
      */
     @Query("SELECT i FROM DocumentChangeItem i WHERE i.documentId IN :documentIds AND i.field = :field"
-            + " AND i.changeId IN (SELECT c.id FROM DocumentChange c WHERE c.status = :status)"
+            + " AND i.changeId IN (SELECT c.id FROM DocumentChange c WHERE c.status = :status"
+            + " AND c.kind NOT IN :excluded)"
             + " ORDER BY i.changeId DESC, i.id DESC")
     List<DocumentChangeItem> findLedgerItems(@Param("documentIds") Collection<Long> documentIds,
                                              @Param("field") DocumentChangeItem.Field field,
-                                             @Param("status") DocumentChange.Status status);
+                                             @Param("status") DocumentChange.Status status,
+                                             @Param("excluded") Collection<DocumentChange.Kind> excluded);
 
     /**
      * 문서들의 열린 검토(학년도 후보를 읽는다).
