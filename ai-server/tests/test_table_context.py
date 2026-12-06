@@ -173,3 +173,11 @@ def test_uploaded_html_lines_after_keep_original_order(index, excluded):
         "※ 장학금은 한 학기에 하나만 받을 수 있음", "성적은 직전 학기 성적을 기준으로 함",
         "※ 신청 기간은 학기마다 따로 알림", "## 나. 문의"]
     assert [line["n"] for line in item["lines_after"]] == [1, 2, 3, 4]
+
+
+def test_line_limit_counts_moved_notes_too():
+    blocks = [{"chunk_index": 0, "text": "|가|나|\n|---|---|\n|1|2|\n※ 주석 1\n※ 주석 2", "table_numbers": [1], "title": ""},
+              {"chunk_index": 1, "text": "\n".join(f"뒤 줄 {i}" for i in range(20)), "table_numbers": [], "title": ""}]
+    lines = table_context.table_contexts(blocks)[0]["lines_after"]
+    assert len(lines) == table_context.AFTER_MAX
+    assert lines[0]["text"] == "※ 주석 1" and lines[-1]["text"] == "뒤 줄 11"
