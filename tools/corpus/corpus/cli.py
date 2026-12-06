@@ -26,7 +26,7 @@ from pathlib import Path
 
 import requests
 
-from . import extract, pii, upload
+from . import extract, notes, pii, upload
 from .collect import TARGETS, Collector, counts_dict, remeasure
 from .evalset import cli as evalset_cli
 from .trainset import cli as trainset_cli
@@ -205,6 +205,46 @@ def cmd_origins(args) -> int:
     return fill_uploaded(args, "게시 정보", upload.origin_updates, upload.fill_origins, summary)
 
 
+def cmd_notes(args) -> int:
+    """주석 대장 파일을 DB로 넣고, 응답의 줄 수를 파일에서 센 줄 수와 견준다(다르면 1)."""
+    if not args.base_url.startswith(("http://", "https://")):
+        print("--base-url은 http:// 또는 https://로 시작해야 합니다.", file=sys.stderr)
+        return 2
+    try:
+        ledgers = notes.read_ledger(args.ledger)
+        after, before = notes.count_lines(ledgers)
+        print(f"주소 {args.base_url} · 문서 {len(ledgers)} · 주석 {after} · 범례 {before} · "
+              f"보낼 횟수 {len(notes.batches(ledgers))}")
+        if args.dry_run:
+            return 0
+        if not args.yes and input("이 주소의 DB에 대장을 넣을까요? 이미 있는 대장은 덮어씁니다 (y/N) ").strip().lower() != "y":
+            print("넣지 않았습니다.")
+            return 1
+        client = upload.BackendClient(args.base_url, requests.Session())
+        token = os.environ.get("DOCUMIND_ADMIN_TOKEN")
+        if token:
+            client.use_token(token)
+        else:
+            password = os.environ.get("DOCUMIND_ADMIN_PASSWORD") or getpass.getpass(f"{args.username} 비밀번호: ")
+            client.login(args.username, password)
+        result = notes.import_ledgers(client, ledgers)
+    except (notes.NotesStop, upload.UploadStop) as stop:
+        print(str(stop), file=sys.stderr)
+        return 1
+    print(f"끝: 넣은 문서 {result['documents']} · 주석 {result['afterLines']} · 범례 {result['beforeLines']} · "
+          f"반영 기록 {', '.join(str(change) for change in result['changeIds'])}")
+    failed = False
+    if result["missing"]:
+        print(f"살아 있는 문서가 없어 넣지 않은 번호 {len(result['missing'])}개: "
+              f"{', '.join(str(item) for item in result['missing'][:20])}", file=sys.stderr)
+        failed = True
+    if (result["afterLines"], result["beforeLines"]) != (after, before):
+        print(f"줄 수가 달라요: 파일 주석 {after} · 범례 {before}, 넣은 주석 {result['afterLines']} · "
+              f"범례 {result['beforeLines']}", file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
+
+
 def fill_uploaded(args, name: str, collect, fill, summary) -> int:
     """이미 올린 문서의 값을 대장에서 모아(collect) 관리자 API로 채운다(fill)."""
     if not args.base_url.startswith(("http://", "https://")):
@@ -313,6 +353,14 @@ def main(argv: list[str] | None = None) -> int:
     groups.add_argument("--dry-run", action="store_true", help="채울 문서 수와 앞의 몇 개만 보여 준다(요청 없음)")
     groups.add_argument("--yes", action="store_true", help="확인 질문 없이 바로 채운다")
     groups.set_defaults(func=cmd_groups)
+
+    notes_ = commands.add_parser("notes", help="주석 대장 파일을 DB로 넣기(다시 색인 안 함, 비밀번호는 실행 때 입력)")
+    notes_.add_argument("--ledger", required=True, help="대장 JSON 파일(열쇠가 backend 문서 번호)")
+    notes_.add_argument("--base-url", required=True, help="챗봇 화면 주소(예: http://데스크탑이름). /api로 백엔드를 부른다")
+    notes_.add_argument("--username", default="admin", help="관리자 아이디(기본 admin). 환경값 DOCUMIND_ADMIN_TOKEN이 있으면 로그인하지 않는다")
+    notes_.add_argument("--dry-run", action="store_true", help="보낼 문서 수와 줄 수만 보여 준다(요청 없음)")
+    notes_.add_argument("--yes", action="store_true", help="확인 질문 없이 바로 넣는다")
+    notes_.set_defaults(func=cmd_notes)
 
     evalset_cli.add_parser(commands, DEFAULT_EVALSET)
     trainset_cli.add_parser(commands)

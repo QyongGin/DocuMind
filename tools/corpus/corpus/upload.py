@@ -250,6 +250,10 @@ class BackendClient:
         token = response.json()["data"]["accessToken"]
         self.session.headers.update({"Authorization": f"Bearer {token}"})
 
+    def use_token(self, token: str) -> None:
+        """로그인 대신 이미 받은 관리자 토큰을 쓴다(값은 출력하지 않는다)."""
+        self.session.headers.update({"Authorization": f"Bearer {token}"})
+
     def category_ids(self, names: set[str]) -> dict[str, int]:
         """이름 → 카테고리 번호. 없는 이름은 만든다."""
         response = self.session.get(f"{self.base_url}/api/categories", timeout=30)
@@ -283,6 +287,10 @@ class BackendClient:
     def update_groups(self, updates: list[dict]):
         """이미 올린 문서의 묶음 값을 대장 ID로 채운다(관리자 API, #299). 다시 색인하지 않는다."""
         return self.session.put(f"{self.base_url}/api/admin/documents/groups", json=updates, timeout=60)
+
+    def import_notes_ledgers(self, payload: dict):
+        """주석 대장을 DB로 넣는다(관리자 API, #365). 다시 색인하지 않고 이미 있는 대장은 덮어쓴다."""
+        return self.session.put(f"{self.base_url}/api/admin/notes-ledgers", json=payload, timeout=120)
 
     def chunks(self, document_id: int):
         """문서의 색인 청크(관리자 문서 점검 화면과 같은 API). 평가셋 색인 글 내보내기에 쓴다."""
