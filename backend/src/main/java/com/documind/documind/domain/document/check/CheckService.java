@@ -58,6 +58,12 @@ public class CheckService {
     private static final String NO_GROUP_SKIPPED = "이 문서는 묶음이 없어요.";
     private static final String AI_SKIPPED = "AI 서버에서 묶음 후보를 읽지 못했어요.";
     private static final String QUEUE_FULL = "검사를 기다리는 일이 많아 시작하지 못했어요. 잠시 뒤 다시 해 주세요.";
+    // 5번(바뀐 주석)에서 세지 않는 반영 종류: 관리자가 주석을 고른 반영이 아니다. 대장 넣기는 있던 대장을 DB로 옮기고, 색인
+    // 맞추기는 DB 값을 색인에 다시 넣을 뿐이다
+    private static final Set<DocumentChange.Kind> NOT_ADMIN_NOTES = EnumSet.of(DocumentChange.Kind.IMPORT,
+            DocumentChange.Kind.INDEX_SYNC);
+    // 7번(색인 어긋남)의 까닭: 검색 제외 문서의 묶음 값은 견주지 않는다
+    static final String EXCLUDED_GROUP_NOT_COMPARED = "검색 제외 문서는 묶음 값을 견주지 않아요. 묶음 값은 검색의 판 줄이기에만 쓰여요.";
     // 색인 어긋남의 고침: 대장 넣기(corpus notes). DB에 대장이 없고 색인에만 있을 때
     private static final String NOTES_IMPORT = "NOTES_IMPORT";
 
@@ -364,7 +370,7 @@ public class CheckService {
         Map<Long, DocumentChangeItem> latest = new LinkedHashMap<>();
         transactionTemplate.executeWithoutResult(status -> dataRepository.findLedgerItems(
                         own.stream().map(Document::getId).toList(), DocumentChangeItem.Field.NOTES_LEDGER,
-                        DocumentChange.Status.APPLIED).stream()
+                        DocumentChange.Status.APPLIED, NOT_ADMIN_NOTES).stream()
                 // 색인 맞추기는 앞뒤가 같은 항목을 남기므로 대장이 실제로 바뀐 항목만 본다
                 .filter(item -> !Objects.equals(item.getBeforeValue(), item.getAfterValue()))
                 .forEach(item -> latest.putIfAbsent(item.getDocumentId(), item)));
@@ -462,6 +468,7 @@ public class CheckService {
         }
         List<Map<String, Object>> rows = new ArrayList<>();
         Set<Long> broken = new TreeSet<>();
+        boolean groupSkipped = false;
         for (Document document : own) {
             FastApiIndexSummaryResponse summary;
             try {
@@ -485,7 +492,13 @@ public class CheckService {
                 broken.add(document.getId());
                 continue;
             }
-            compare(document.getId(), "GROUP_KEY", document.getGroupKey(), summary.groupKeys(), rows, broken);
+            // 검색 제외 문서(지난 판, 검토 대기)는 검색에 나오지 않고 묶음 값은 검색의 판 줄이기에만 쓰이므로 견주지 않는다.
+            // 이런 문서의 원문 조각에는 묶음 값이 없는 것이 보통이다. 색인 맞추기를 하면 값은 지금처럼 들어간다
+            if (document.isSearchExcluded()) {
+                groupSkipped = true;
+            } else {
+                compare(document.getId(), "GROUP_KEY", document.getGroupKey(), summary.groupKeys(), rows, broken);
+            }
             compare(document.getId(), "ACADEMIC_YEAR", document.getAcademicYear() == null ? null
                     : String.valueOf(document.getAcademicYear()), years(summary.academicYears()), rows, broken);
             compare(document.getId(), "SEARCH_EXCLUDED", String.valueOf(document.isSearchExcluded()),
@@ -503,7 +516,8 @@ public class CheckService {
                 broken.add(document.getId());
             }
         }
-        return CheckResponse.Item.counted(CheckItem.INDEX_MISMATCH, broken.size(), rows, null);
+        CheckResponse.Item counted = CheckResponse.Item.counted(CheckItem.INDEX_MISMATCH, broken.size(), rows, null);
+        return groupSkipped ? counted.withReason(EXCLUDED_GROUP_NOT_COMPARED) : counted;
     }
 
     // 색인의 서로 다른 값 목록이 DB 값 하나뿐일 때만 같다. 값 없는 항목이 섞이면 목록에 null이 있어 어긋남으로 잡힌다

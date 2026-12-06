@@ -38,7 +38,7 @@ public record CheckResponse(Long checkId, CheckRun.Scope scope, String target, C
      * @param count   센 수(항목마다 뜻이 다르다, 명세 8절)
      * @param rows    볼 줄(칸은 항목마다 다르다)
      * @param summary 요약(TAB_TABLES만: withTabs, withoutTabs). 없으면 응답에 없음
-     * @param reason  못 센 까닭(SKIPPED만). 없으면 응답에 없음
+     * @param reason  못 센 까닭(SKIPPED), 또는 센 항목에서 일부러 세지 않은 부분의 까닭(INDEX_MISMATCH). 없으면 응답에 없음
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Item(CheckItem item, Level level, int count, List<Map<String, Object>> rows,
@@ -67,6 +67,16 @@ public record CheckResponse(Long checkId, CheckRun.Scope scope, String target, C
          */
         public static Item skipped(CheckItem item, String reason) {
             return new Item(item, Level.SKIPPED, 0, List.of(), null, reason);
+        }
+
+        /**
+         * 센 항목에 세지 않은 부분의 까닭을 붙인다.
+         *
+         * @param reason 까닭
+         * @return 까닭을 붙인 항목
+         */
+        public Item withReason(String reason) {
+            return new Item(item, level, count, rows, summary, reason);
         }
     }
 
