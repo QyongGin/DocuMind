@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   academicYearLabel,
+  canRejectReview,
   countPendingDocuments,
   documentStatusText,
   filterDocuments,
@@ -80,4 +81,12 @@ test('검토 대기 수와 가장 오래된 대기 문서', () => {
   assert.equal(oldestPendingDocument(documents).id, 913)
   assert.equal(oldestPendingDocument([documents[2]]), null)
   assert.equal(countPendingDocuments(null), 0)
+})
+
+test('「승인 안 함」은 검토 대기 문서에서만 (backend는 그 밖의 상태에서 400)', () => {
+  assert.equal(canRejectReview({ reviewStatus: 'PENDING' }), true)
+  for (const reviewStatus of ['APPROVED', 'REJECTED', null, undefined]) {
+    assert.equal(canRejectReview({ reviewStatus }), false, String(reviewStatus))
+  }
+  assert.equal(canRejectReview(null), false)
 })

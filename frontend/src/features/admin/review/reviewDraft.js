@@ -143,3 +143,13 @@ export function isStaleDraftError(error) {
   const code = errorCode(error)
   return code == null || code === 'REVIEW_DRAFT_STALE'
 }
+
+// 초안 저장 실패를 저장 줄 상태로. 판 어긋남은 stale(새로 불러오기), 원본 없는 문서의 주석 바꾸기는
+// 다시 저장해도 안 되므로 blocked(새로 불러오기), 나머지는 error(다시 저장)
+export function saveErrorState(error) {
+  if (isStaleDraftError(error)) return { status: 'stale', error: error?.message ?? '' }
+  if (errorCode(error) === 'ORIGINAL_FILE_MISSING') {
+    return { status: 'blocked', error: '원본 파일이 없어 표 주석을 바꿀 수 없어요. 새로 불러와 주세요.' }
+  }
+  return { status: 'error', error: error?.message ?? '' }
+}

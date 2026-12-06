@@ -1,7 +1,7 @@
 // 처음 안내 덧그림(명세 9-6절): 화면을 처음 열 때 한 번, 실제 화면의 [data-guide] 자리에 빨간 테두리를 덮고
 // 한 번에 한 번호씩 설명을 보인다. 닫으면 localStorage에 기억해 다시 뜨지 않는다. 다시 보기는 「안내」 섹션.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { findGuideElement } from './guideBoxes.js'
+import { findGuideElement, isGuideTargetShown, shownGuideSteps } from './guideBoxes.js'
 import { hasSeenGuide, markGuideSeen } from './guideStorage.js'
 import { guideStepsFor } from './guideSteps.js'
 import './admin-guide.css'
@@ -15,7 +15,8 @@ function GuideOverlay({ screen, steps, root, onClose }) {
 
   const measure = useCallback(() => {
     const element = findGuideElement(root, step.id)
-    if (!element) {
+    // 안내 도중 대상이 숨으면(창을 좁힘 등) 모서리에 그리지 않고 테두리만 뺀다
+    if (!isGuideTargetShown(element)) {
       setRect(null)
       return
     }
@@ -92,14 +93,15 @@ export function FirstVisitGuide({ screen, rootRef, ready }) {
   const [root, setRoot] = useState(null)
   const allSteps = guideStepsFor(screen)
 
-  // 데이터가 다 그려진 뒤에 화면에 있는 번호만 고른다(예: 검토 대기 0이면 doc-1은 없다)
+  // 데이터가 다 그려진 뒤에 화면에 보이는 번호만 고른다(예: 검토 대기 0이면 doc-1은 없고,
+  // 좁은 화면에서 묶음을 열면 목록의 grpm-1~3은 숨는다). 남은 번호가 없으면 띄우지 않는다
   useEffect(() => {
     if (!ready || seen) return
     setRoot(rootRef.current)
   }, [ready, seen, rootRef])
 
   const steps = useMemo(
-    () => (root ? allSteps.filter((step) => findGuideElement(root, step.id)) : []),
+    () => shownGuideSteps(root, allSteps),
     [root, allSteps],
   )
 

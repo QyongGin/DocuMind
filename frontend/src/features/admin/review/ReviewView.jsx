@@ -1,6 +1,6 @@
 // 검토 화면(명세 9-3절). 그리기만 한다: 데이터와 상태는 ReviewSection이 들고 내려준다.
 // 안내 섹션이 같은 컴포넌트를 가나대학 예시 데이터로 그려 data-guide 자리에 테두리를 얹는다.
-import { reviewStatusLabel } from '../documents/documentStatus.js'
+import { canRejectReview, reviewStatusLabel } from '../documents/documentStatus.js'
 import { ChecksTab } from './ChecksTab.jsx'
 import { GroupYearTab } from './GroupYearTab.jsx'
 import { appliedText } from '../groups/groupView.js'
@@ -32,6 +32,14 @@ function SaveLine({ save, onRetrySave, onReload }) {
     return (
       <div className="rev-alert" role="alert">
         <span>다른 사람이 먼저 고쳤어요.</span>
+        <button type="button" className="rev-button" onClick={onReload}>새로 불러오기</button>
+      </div>
+    )
+  }
+  if (save.status === 'blocked') {
+    return (
+      <div className="rev-alert" role="alert">
+        <span>{save.error}</span>
         <button type="button" className="rev-button" onClick={onReload}>새로 불러오기</button>
       </div>
     )
@@ -134,7 +142,7 @@ export function ReviewView({
   const document = data?.document ?? {}
   const busy = ['saving', 'applying', 'reverting'].includes(apply.status)
   const locked = busy || save.status === 'stale'
-  const canReject = document.reviewStatus != null && document.reviewStatus !== 'REJECTED'
+  const canReject = canRejectReview(document)
   // 표 주석 탭은 그 내용(NotesTab)을 받은 때만 보인다
   const tabs = notesTab ? REVIEW_TABS : REVIEW_TABS.filter((item) => item.id !== 'notes')
 

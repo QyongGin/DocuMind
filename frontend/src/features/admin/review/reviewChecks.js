@@ -54,7 +54,16 @@ export function checkTargetText(result) {
   if (result.scope === 'DOCUMENT') return result.target != null ? docLabel(result.target) : ''
   return result.target ?? ''
 }
-const listText = (values) => (values?.length ? values.join(', ') : '없음')
+const listText = (values) => (values?.length ? values.map(valueText).join(', ') : '없음')
+// 주석 확인(NOTES_REVIEWED)은 참과 거짓으로 온다
+function valueText(value) {
+  if (value === true) return '확인함'
+  if (value === false) return '안 함'
+  return value
+}
+
+// 주석 확인 어긋남에서 DB가 비어 있으면 색인을 맞추면 대장 효과가 사라진다. backend가 고침을 NOTES_IMPORT로 준다
+export const NOTES_IMPORT_TEXT = '주석 대장을 먼저 넣어야 해요. 색인 맞추기는 넣은 뒤에 해요.'
 
 // 결과 한 줄을 사람이 읽는 글로(명세 8절 rows 모양)
 export function checkRowText(itemId, row) {
@@ -75,7 +84,7 @@ export function checkRowText(itemId, row) {
       return `${docLabel(row.documentId)}: 다른 문서와 덜 비슷해요`
     case 'INDEX_MISMATCH':
       if (row.field === 'INDEX_MISSING') return `${docLabel(row.documentId)}: 색인에 이 문서가 없어요`
-      return `${docLabel(row.documentId)} ${INDEX_FIELDS[row.field] ?? row.field}: DB ${row.db ?? '없음'}, 색인 ${listText(row.index)}`
+      return `${docLabel(row.documentId)} ${INDEX_FIELDS[row.field] ?? row.field}: DB ${row.db == null ? '없음' : valueText(row.db)}, 색인 ${listText(row.index)}`
     case 'DUPLICATE_CONTENT':
       return `내용 ${row.contentSha256}: 문서 ${listText(row.documentIds)}`
     default:
@@ -91,6 +100,7 @@ export function checkRowLinks(row) {
     documentIds: [...new Set(ids)],
     groupKey: row.groupKey ?? null,
     syncDocumentId: row.fix === 'INDEX_SYNC' ? row.documentId : null,
+    notesImport: row.fix === 'NOTES_IMPORT',
   }
 }
 

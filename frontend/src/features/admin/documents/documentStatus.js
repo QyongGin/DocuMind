@@ -72,3 +72,8 @@ export function oldestPendingDocument(documents) {
 export function countPendingDocuments(documents) {
   return (documents ?? []).filter((document) => document.reviewStatus === 'PENDING').length
 }
+
+// 「승인 안 함」은 검토 대기 문서만 할 수 있다(그 밖의 상태에서는 backend가 400)
+export function canRejectReview(document) {
+  return document?.reviewStatus === 'PENDING'
+}
