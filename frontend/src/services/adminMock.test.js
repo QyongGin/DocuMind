@@ -162,6 +162,9 @@ test('모의: 묶음 작업 미리 보기는 사라진 표 까닭과 문서마�
   })
   assertShape(preview, PREVIEW)
   assertPreviewEnums(preview)
+  // 사라지는 표에는 backend처럼 까닭이 늘 붙는다(얻는 표에는 없다)
+  assert.ok(preview.lost.length > 0 && preview.lost.every((table) => table.reason), '사라지는 표의 까닭')
+  assert.ok(preview.gained.every((table) => !('reason' in table)))
   const yearMissing = preview.warnings.filter((warning) => warning.code === 'YEAR_MISSING')
   assert.ok(yearMissing.length > 0 && yearMissing.every((warning) => warning.documentId != null && warning.message))
   // 문서 하나뿐인 새 묶음은 원래 둘 이상이 아니었으므로 GROUP_EMPTIED가 아니다
