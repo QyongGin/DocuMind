@@ -19,7 +19,14 @@ export const GUIDE_STEPS = {
   ],
   review: [],
   notes: [],
-  groups: [],
+  groups: [
+    { id: 'grpm-1', title: '같은 해 여럿', body: '「먼저 보기」로 해 탭이 안 뜨는 묶음부터 봐요.' },
+    { id: 'grpm-2', title: '묶음 찾기', body: '이름으로 찾고 칩을 눌러 걸러요.' },
+    { id: 'grpm-3', title: '묶음 목록', body: '행을 누르면 그 묶음의 문서가 열려요.' },
+    { id: 'grpm-4', title: '해마다 문서', body: '같은 해 문서가 여럿이면 「대표」를 골라요.' },
+    { id: 'grpm-5', title: '묶음 작업', body: '문서를 골라 옮기고 나누고 학년도를 고쳐요.' },
+    { id: 'grpm-6', title: '최근 반영', body: '「되돌리기」로 직전 상태로 돌아가요.' },
+  ],
 }
 
 export function guideStepsFor(screen) {
