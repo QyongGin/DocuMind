@@ -194,6 +194,15 @@ public class DocumentReview {
     }
 
     /**
+     * 결정을 거둔다(승인한 뒤 다시 초안으로 저장). 결정 전 상태라 반영할 수 없다.
+     */
+    public void clearDecision() {
+        this.decision = null;
+        this.decidedBy = null;
+        this.decidedAt = null;
+    }
+
+    /**
      * 검토를 닫는다(반영 성공 또는 승인 안 함).
      *
      * @param changeId 이 검토를 반영한 기록. 승인 안 함이면 null
