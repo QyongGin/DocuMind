@@ -233,7 +233,7 @@ def _admission_docs() -> list[dict]:
         _doc("13", "가나대학 편입학 서류 안내.pdf", posted_at="2026-11-02", year=2026, fmt="pdf",
              blocks=_blocks(*_tables(HEADS[2]))),
         _doc("19", "2026 가나대학 입학 전형 요강.pdf", posted_at="2025-09-01", year=2026, fmt="pdf",
-             blocks=_blocks(*_tables(*HEADS[:4], "|장학 구분|대상|금액|"))),
+             blocks=_blocks(*_tables(*HEADS[:4], "|장학 구분|대상|금액|", "|기숙사 구분|정원|비용|"))),
         _doc("20", "2027학년도 가나대학 신입생 모집 안내(인쇄용).pdf", posted_at="2026-09-01", fmt="pdf",
              blocks=_blocks(*_tables(*HEADS))),
     ]
@@ -244,7 +244,8 @@ def test_renamed_edition_with_many_tables_comes_first_and_is_edition():
     first = result["members"][0]
     assert first["document_id"] == "19"
     assert first["edition"] is True and first["renamed"] is True and first["signals"]["title"] is False
-    assert first["evidence"]["header"]["matched_tables"] == 4 and first["evidence"]["header"]["share"] == 0.8
+    # 비율은 표가 많은 쪽(19의 표 여섯) 기준이다
+    assert first["evidence"]["header"]["matched_tables"] == 4 and first["evidence"]["header"]["share"] == 0.67
     others = {m["document_id"]: m for m in result["members"][1:]}
     assert set(others) == {"11", "12", "13"}
     assert not any(m["edition"] for m in others.values())
@@ -309,3 +310,29 @@ def test_route_reads_pdf_table_blocks_for_heads_only(index):
         {"odl": False, "chunk_index": 0, "text": "|모집 단위|모집 인원|수업 연한|\n|가|나|다|", "table_numbers": [1],
          "title": main._table_title({"document_id": "51", "source": "가나대학 모집 단위 안내.pdf", "chunk_index": 0}),
          "source": "가나대학 모집 단위 안내.pdf"}]
+
+
+def test_more_matched_tables_come_before_higher_share():
+    extra = [f"|추가 항목{i}|기준{i}|비고{i}|" for i in "가나다라마바"]
+    docs = [
+        # 표 열 가운데 넷이 겹침(비율 0.4)
+        _doc("61", "가나대학 학사 운영 안내.pdf", posted_at="2025-03-01", year=2025, fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS[:4], *extra))),
+        # 표 셋이 모두 겹침(비율 0.6)
+        _doc("60", "가나대학 전형 일정표.pdf", posted_at="2025-04-01", year=2025, fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS[:3]))),
+        _doc("20", "2027학년도 가나대학 신입생 모집 안내(인쇄용).pdf", posted_at="2026-09-01", fmt="pdf",
+             blocks=_blocks(*_tables(*HEADS))),
+    ]
+    ids = [m["document_id"] for m in _review("20", docs)["members"]]
+    assert ids == ["61", "60"]
+
+
+def test_raw_block_header_wins_over_pdf_table_block():
+    raw = {"text": _tables(HEADS[0])[0], "table_numbers": [1]}
+    odl = {"text": "장학 구분 | 대상 | 금액", "table_numbers": [1], "odl": True}
+    docs = [
+        _doc("71", "가나대학 모집 단위 안내.pdf", posted_at="2026-01-02", fmt="pdf", blocks=[odl, raw]),
+        _doc("72", "가나대학 정원 안내.pdf", posted_at="2026-02-02", fmt="pdf", blocks=_blocks(*_tables(HEADS[0]))),
+    ]
+    assert _review("71", docs)["members"][0]["signals"]["header"] is True
