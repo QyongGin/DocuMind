@@ -373,6 +373,21 @@ public class FastApiClient {
     }
 
     /**
+     * 문서 하나의 색인 요약(컬렉션마다 항목 수, 메타데이터의 서로 다른 값, 검색 제외와 주석 대장 표시)을 받는다.
+     * 색인에 없는 문서도 200이고 컬렉션 수가 모두 0이다.
+     *
+     * @param documentId 문서 번호
+     * @return 색인 요약
+     * @throws CustomException AI 서버 실패는 다른 관리 호출과 같은 ErrorCode
+     */
+    public FastApiIndexSummaryResponse getIndexSummary(Long documentId) {
+        return call("GET /documents/" + documentId + "/index-summary", tableTimeout, () -> blockingWebClient.get()
+                .uri("/documents/{id}/index-summary", documentId)
+                .retrieve()
+                .bodyToMono(FastApiIndexSummaryResponse.class));
+    }
+
+    /**
      * 문서의 색인 메타데이터(묶음 값, 학년도)만 고친다(#345). 글과 임베딩은 그대로다.
      * 학년도를 고쳤으면 표 소개 글 글자에도 학년도가 들어가므로 이어서 {@link #rebuildTableCards(List)}를 부른다.
      *

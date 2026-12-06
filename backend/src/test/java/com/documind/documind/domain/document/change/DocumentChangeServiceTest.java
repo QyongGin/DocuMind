@@ -22,6 +22,7 @@ import com.documind.documind.global.exception.CustomException;
 import com.documind.documind.global.exception.ErrorCode;
 import com.documind.documind.global.infra.fastapi.FastApiClient;
 import com.documind.documind.global.infra.fastapi.FastApiDocumentMetadata;
+import com.documind.documind.global.infra.fastapi.FastApiIndexSummaryResponse;
 import com.documind.documind.global.infra.fastapi.FastApiMetadataPatchResponse;
 import com.documind.documind.global.infra.fastapi.FastApiTableCardRebuildResponse;
 import com.documind.documind.global.infra.fastapi.FastApiUploadResponse;
@@ -44,6 +45,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -128,6 +130,7 @@ class DocumentChangeServiceTest {
                 .thenReturn(new FastApiMetadataPatchResponse("1", 3, Map.of(), List.of()));
         when(fastApiClient.rebuildTableCards(any()))
                 .thenReturn(new FastApiTableCardRebuildResponse("success", 1, 1, 1, 1, List.of()));
+        when(fastApiClient.getIndexSummary(anyLong())).thenAnswer(invocation -> summary(invocation.getArgument(0), false));
     }
 
     @AfterEach
@@ -448,6 +451,43 @@ class DocumentChangeServiceTest {
     }
 
     @Test
+    @DisplayName("색인 맞추기: DB에 대장이 없고 색인에만 대장 표시가 있거나 확인하지 못한 문서는 다시 색인하지 않고 PATCH만 하며 "
+            + "대장 항목에 LEDGER_KEPT를 남긴다. DB에 대장이 있으면 색인 요약을 읽지 않고 다시 색인한다")
+    void syncIndex_keepsIndexOnlyLedger() {
+        Document indexOnly = withOriginal(save("2026 장학금", GROUP, 2026));
+        Document stored = withOriginal(save("2025 장학금", GROUP, 2025));
+        Document unread = withOriginal(save("2024 장학금", GROUP, 2024));
+        ledgerRepository.save(NotesLedger.of(stored.getId(), true, false, NotesLedger.Origin.IMPORTED, null));
+        when(fastApiClient.getIndexSummary(indexOnly.getId())).thenReturn(summary(indexOnly.getId(), true));
+        when(fastApiClient.getIndexSummary(unread.getId())).thenThrow(new CustomException(ErrorCode.FASTAPI_TIMEOUT));
+
+        ChangeResult result = changeService.syncIndex(List.of(indexOnly.getId(), stored.getId(), unread.getId()),
+                admin.getId());
+
+        assertEquals(Status.APPLIED, await(result.changeId()).getStatus());
+        assertEquals(Method.METADATA, result.documentMethods().get(indexOnly.getId()));
+        assertEquals(Method.REINDEX, result.documentMethods().get(stored.getId()));
+        assertEquals(Method.METADATA, result.documentMethods().get(unread.getId()));
+        verify(fastApiClient, never()).deleteDocument(indexOnly.getId());
+        verify(fastApiClient, never()).deleteDocument(unread.getId());
+        verify(fastApiClient).deleteDocument(stored.getId());
+        verify(fastApiClient, never()).getIndexSummary(stored.getId());
+        verify(fastApiClient).patchMetadata(eq(indexOnly.getId()), any(MetadataPatch.class));
+        Map<Long, Map<DocumentChangeItem.Field, DocumentChangeItem.IndexStatus>> statuses = new HashMap<>();
+        itemRepository.findAllByChangeIdOrderByIdAsc(result.changeId()).forEach(item -> statuses
+                .computeIfAbsent(item.getDocumentId(), id -> new HashMap<>())
+                .put(item.getField(), item.getIndexStatus()));
+        assertEquals(Map.of(DocumentChangeItem.Field.GROUP_KEY, DocumentChangeItem.IndexStatus.DONE,
+                DocumentChangeItem.Field.ACADEMIC_YEAR, DocumentChangeItem.IndexStatus.DONE,
+                DocumentChangeItem.Field.NOTES_LEDGER, DocumentChangeItem.IndexStatus.LEDGER_KEPT),
+                statuses.get(indexOnly.getId()));
+        assertEquals(DocumentChangeItem.IndexStatus.LEDGER_KEPT,
+                statuses.get(unread.getId()).get(DocumentChangeItem.Field.NOTES_LEDGER));
+        assertEquals(DocumentChangeItem.IndexStatus.DONE,
+                statuses.get(stored.getId()).get(DocumentChangeItem.Field.NOTES_LEDGER));
+    }
+
+    @Test
     @DisplayName("색인 맞추기: 없는 문서가 있으면 404이고 기록을 남기지 않는다")
     void syncIndex_unknownDocument() {
         CustomException error = assertThrows(CustomException.class, () ->
@@ -458,6 +498,11 @@ class DocumentChangeServiceTest {
     }
 
     // ---- 도우미
+
+    private static FastApiIndexSummaryResponse summary(Long documentId, boolean notesReviewed) {
+        return new FastApiIndexSummaryResponse(documentId, Map.of("documents", 3), List.of(GROUP), List.of(2026), false,
+                notesReviewed);
+    }
 
     private ChangeResult apply(ChangeTarget... targets) {
         return changeService.apply(ChangeCommand.of(DocumentChange.Kind.MOVE, "{}", admin.getId(), List.of(targets)));

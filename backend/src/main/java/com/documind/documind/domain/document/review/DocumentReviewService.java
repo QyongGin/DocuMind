@@ -8,8 +8,10 @@ import com.documind.documind.domain.document.change.ChangePreviewService;
 import com.documind.documind.domain.document.change.ChangeResult;
 import com.documind.documind.domain.document.change.ChangeTarget;
 import com.documind.documind.domain.document.change.DocumentChange;
+import com.documind.documind.domain.document.change.DocumentChangeItem.Field;
 import com.documind.documind.domain.document.change.DocumentChangeItemRepository;
 import com.documind.documind.domain.document.change.DocumentChangeService;
+import com.documind.documind.domain.document.change.IndexLedgerGuard;
 import com.documind.documind.domain.document.change.LedgerSnapshot;
 import com.documind.documind.domain.document.change.OriginalFiles;
 import com.documind.documind.domain.document.notes.LineKey;
@@ -76,6 +78,7 @@ public class DocumentReviewService {
     private final DocumentChangeService changeService;
     private final ChangePreviewService previewService;
     private final OriginalFiles originalFiles;
+    private final IndexLedgerGuard ledgerGuard;
     private final TransactionTemplate transactionTemplate;
 
     /**
@@ -133,10 +136,20 @@ public class DocumentReviewService {
      * @param userId     반영한 관리자(users.id)
      * @return 반영 번호, 상태, 방법
      * @throws CustomException 문서가 없으면 DOCUMENT_NOT_FOUND, 승인한 열린 검토가 없으면 REVIEW_NOT_DECIDED, 다시 색인할 문서에
-     *                         원본이 없으면 ORIGINAL_FILE_MISSING(원본 없는 문서의 주석 변경), 반영 중이면 CHANGE_IN_PROGRESS
+     *                         원본이 없으면 ORIGINAL_FILE_MISSING(원본 없는 문서의 주석 변경), 반영 중이면 CHANGE_IN_PROGRESS,
+     *                         DB에 주석 대장이 없고 색인에만 대장 표시가 있는 문서의 주석 반영은 DOCUMENT_NOT_READY
+     *                         ({@code detail.reason} NOTES_LEDGER_NOT_IMPORTED). 다시 색인하면 주석을 고치지 않은 표의
+     *                         대장까지 초안 값(물려받은 줄이나 기호 규칙 후보)으로 바뀌므로 대장 넣기를 먼저 해야 한다
      */
     public ChangeResult apply(Long documentId, Long userId) {
         ChangeCommand command = transactionTemplate.execute(status -> command(documentId, userId));
+        boolean notes = command.targets().stream()
+                .anyMatch(target -> target.documentId().equals(documentId) && target.has(Field.NOTES_LEDGER));
+        if (notes && ledgerGuard.indexOnly(documentId)) {
+            throw new CustomException(ErrorCode.DOCUMENT_NOT_READY,
+                    "색인에 있는 주석 대장을 DB에 넣은 뒤에 주석을 반영할 수 있어요.",
+                    Map.of("reason", IndexLedgerGuard.NOTES_LEDGER_NOT_IMPORTED));
+        }
         ChangePreview preview = previewService.preview(command.targets());
         return changeService.apply(command.withPreview(preview.toJson()));
     }
