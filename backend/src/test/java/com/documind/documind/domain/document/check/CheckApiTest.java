@@ -1,0 +1,345 @@
+package com.documind.documind.domain.document.check;
+
+import com.documind.documind.domain.auth.User;
+import com.documind.documind.domain.auth.UserRepository;
+import com.documind.documind.domain.document.Document;
+import com.documind.documind.domain.document.DocumentEdition;
+import com.documind.documind.domain.document.DocumentRepository;
+import com.documind.documind.domain.document.DocumentSource;
+import com.documind.documind.domain.document.change.DocumentChange;
+import com.documind.documind.domain.document.change.DocumentChangeItem;
+import com.documind.documind.domain.document.change.DocumentChangeItemRepository;
+import com.documind.documind.domain.document.change.DocumentChangeRepository;
+import com.documind.documind.domain.document.change.LedgerSnapshot;
+import com.documind.documind.domain.document.notes.NotesLedger;
+import com.documind.documind.domain.document.notes.NotesLedgerRepository;
+import com.documind.documind.domain.document.notes.TableNote;
+import com.documind.documind.domain.document.review.DocumentReview;
+import com.documind.documind.domain.document.review.DocumentReviewRepository;
+import com.documind.documind.domain.document.review.ReviewCandidates;
+import com.documind.documind.global.auth.JwtProvider;
+import com.documind.documind.global.infra.fastapi.FastApiClient;
+import com.documind.documind.global.infra.fastapi.FastApiDocumentChunkResponse;
+import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse;
+import com.documind.documind.global.infra.fastapi.FastApiDocumentTablesResponse.Summary;
+import com.documind.documind.global.infra.fastapi.FastApiGroupCandidatesResponse;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 검사 여덟(#366, 명세 8절): 항목마다 세는 법 한 경우 이상, 전체 범위의 약한 구성원 SKIPPED. 데이터는 지어낸 학교(가나대학)다.
+ * 문서마다 표 둘(학사일정, 수강 신청)이 있다.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+class CheckApiTest {
+
+    private static final String CALENDAR = "가나대학 학사일정";
+    private static final List<Summary> TABLES = List.of(
+            new Summary(1, "학사일정", List.of("|월|일정|비고|", "|---|---|---|")),
+            new Summary(2, "수강 신청", List.of("|구분|기간|", "|---|---|")));
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @MockitoBean
+    private FastApiClient fastApiClient;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JwtProvider jwtProvider;
+
+    @Autowired
+    private DocumentRepository documentRepository;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private DocumentChangeRepository changeRepository;
+
+    @Autowired
+    private DocumentChangeItemRepository itemRepository;
+
+    @Autowired
+    private DocumentReviewRepository reviewRepository;
+
+    @Autowired
+    private NotesLedgerRepository ledgerRepository;
+
+    @Autowired
+    private CheckRunRepository runRepository;
+
+    private User admin;
+
+    @BeforeEach
+    void setUp() {
+        admin = userRepository.save(User.create("admin", "encoded-password", User.Role.ADMIN));
+        when(fastApiClient.getDocumentTables(anyLong())).thenAnswer(invocation ->
+                new FastApiDocumentTablesResponse(invocation.getArgument(0), TABLES, null));
+    }
+
+    @AfterEach
+    void tearDown() {
+        for (int i = 0; i < 100 && !runRepository.findAllByStatus(CheckRun.Status.RUNNING).isEmpty(); i++) {
+            sleep();
+        }
+        runRepository.deleteAll();
+        itemRepository.deleteAll();
+        changeRepository.deleteAll();
+        reviewRepository.deleteAll();
+        ledgerRepository.deleteAll();
+        documentRepository.deleteAll();
+        userRepository.deleteAll();
+    }
+
+    @Test
+    @DisplayName("묶음 범위 여덟 항목: 항목마다 센 수와 줄")
+    void groupScope_allItems() throws Exception {
+        Document a2026 = save(CALENDAR, 2026, null);
+        Document b2026 = save(CALENDAR, 2026, "가나대학해시1234567890abcdef");
+        Document y2025 = save(CALENDAR, 2025, "가나대학다른해시abcdef");
+        Document noYear = save(CALENDAR, null, null);
+        Document copy = save(CALENDAR, 2026, "가나대학해시1234567890abcdef");
+        copy.failProcessing(0, "가나대학 시험 실패");
+        documentRepository.save(copy);
+        a2026.recordNotesLedgerMissing(2);
+        documentRepository.save(a2026);
+        // 학년도 빈 문서의 열린 검토에 학년도 후보 2026
+        DocumentReview review = DocumentReview.open(noYear.getId(), DocumentReview.Method.RULE);
+        review.completeCandidates(new ReviewCandidates(List.of(), null,
+                List.of(new ReviewCandidates.YearCandidate(2026, "TITLE", "2026학년도")), null, Map.of()).toJson());
+        reviewRepository.save(review);
+        // a2026의 가장 최근 대장 반영: 표 1에 주석 한 줄을 더함
+        DocumentChange change = DocumentChange.start(DocumentChange.Kind.REVIEW, DocumentChange.Method.REINDEX, "{}",
+                admin.getId());
+        change.markApplied();
+        changeRepository.save(change);
+        String ledger = LedgerSnapshot.of(NotesLedger.Origin.REVIEW, true, false, List.of(new LedgerSnapshot.Line(1,
+                TableNote.Side.AFTER, 1, "※ 가나대학 주석", TableNote.Source.ADMIN))).toItemJson();
+        itemRepository.save(DocumentChangeItem.of(change.getId(), a2026.getId(), DocumentChangeItem.Field.NOTES_LEDGER,
+                null, ledger, DocumentChangeItem.IndexStatus.DONE));
+        ledgerRepository.save(NotesLedger.of(a2026.getId(), true, false, NotesLedger.Origin.REVIEW, change.getId()));
+        // 대표: 처리 끝난 문서 가운데 학년도가 가장 크고 번호가 가장 큰 문서(실패한 copy가 아니라 b2026)
+        when(fastApiClient.findGroupCandidates(eq(b2026.getId()), any())).thenReturn(new FastApiGroupCandidatesResponse(
+                String.valueOf(b2026.getId()), "RULE", null, List.of(), List.of(),
+                List.of(new FastApiGroupCandidatesResponse.Weak(String.valueOf(y2025.getId()), "weak", 0.2,
+                        String.valueOf(a2026.getId())))));
+        // 색인: a2026은 대장 표시, y2025는 옛 묶음 값, 학년도 빈 문서는 색인에 없음
+        when(fastApiClient.listDocumentChunks(anyLong())).thenAnswer(invocation -> {
+            Long id = invocation.getArgument(0);
+            Document document = documentRepository.findById(id).orElseThrow();
+            if (id.equals(noYear.getId())) {
+                return List.of();
+            }
+            Map<String, Object> metadata = new HashMap<>();
+            metadata.put("group_key", id.equals(y2025.getId()) ? "가나대학 학사 일정" : document.getGroupKey());
+            metadata.put("academic_year", document.getAcademicYear());
+            if (id.equals(a2026.getId())) {
+                metadata.put("notes_reviewed", true);
+            }
+            return List.of(chunk(metadata));
+        });
+
+        JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR));
+
+        assertEquals("GROUP", result.get("scope").asText());
+        assertEquals(CALENDAR, result.get("target").asText());
+        JsonNode same = item(result, "SAME_YEAR_MULTI");
+        assertEquals("WARN", same.get("level").asText());
+        assertEquals(2026, same.get("rows").get(0).get("academicYear").asInt());
+        assertEquals(List.of(a2026.getId(), b2026.getId(), copy.getId()),
+                longs(same.get("rows").get(0).get("documentIds")));
+        // 2025 문서의 표 둘이 2026 문서 셋(실패한 사본도 해 탭에 듦) 때문에 탭을 잃는다
+        assertEquals(2, same.get("rows").get(0).get("tablesLosingTab").asInt());
+
+        JsonNode yearMissing = item(result, "YEAR_MISSING");
+        assertEquals(1, yearMissing.get("count").asInt());
+        assertEquals(noYear.getId(), yearMissing.get("rows").get(0).get("documentId").asLong());
+        assertEquals(2026, yearMissing.get("rows").get(0).get("yearCandidates").get(0).asInt());
+
+        JsonNode tabs = item(result, "TAB_TABLES");
+        // 2026 셋은 2025와 탭이 뜨고, 2025는 같은 해 여럿, 학년도 빈 문서는 NO_YEAR
+        assertEquals(6, tabs.get("summary").get("withTabs").asInt());
+        assertEquals(4, tabs.get("count").asInt());
+        assertEquals(List.of("MULTI_MATCH_IN_YEAR", "MULTI_MATCH_IN_YEAR", "NO_YEAR", "NO_YEAR"),
+                texts(tabs.get("rows"), "reason"));
+
+        JsonNode missing = item(result, "NOTES_MISSING");
+        assertEquals(1, missing.get("count").asInt());
+        assertEquals(2, missing.get("rows").get(0).get("missing").asInt());
+
+        JsonNode notes = item(result, "NOTES_CHANGED");
+        assertEquals(1, notes.get("count").asInt());
+        assertEquals(1, notes.get("rows").get(0).get("tableNumber").asInt());
+        assertEquals(1, notes.get("rows").get(0).get("added").asInt());
+        assertEquals(change.getId(), notes.get("rows").get(0).get("changeId").asLong());
+
+        JsonNode weak = item(result, "WEAK_MEMBERS");
+        assertEquals(y2025.getId(), weak.get("rows").get(0).get("documentId").asLong());
+        assertEquals(a2026.getId(), weak.get("rows").get(0).get("closestDocumentId").asLong());
+
+        JsonNode index = item(result, "INDEX_MISMATCH");
+        assertEquals(2, index.get("count").asInt());
+        assertEquals(List.of("GROUP_KEY", "INDEX_MISSING"), texts(index.get("rows"), "field"));
+
+        JsonNode duplicate = item(result, "DUPLICATE_CONTENT");
+        assertEquals(1, duplicate.get("count").asInt());
+        assertEquals(List.of(b2026.getId(), copy.getId()), longs(duplicate.get("rows").get(0).get("documentIds")));
+        assertEquals(12, duplicate.get("rows").get(0).get("contentSha256").asText().length());
+    }
+
+    @Test
+    @DisplayName("대표 문서가 있는 해는 같은 해 여럿이 OK다. 고른 항목만 센다")
+    void primaryYearIsOk() throws Exception {
+        Document a2026 = save(CALENDAR, 2026, null);
+        save(CALENDAR, 2026, null);
+        a2026.choosePrimary();
+        documentRepository.save(a2026);
+
+        JsonNode result = run(Map.of("scope", "GROUP", "groupKey", CALENDAR, "items", List.of("SAME_YEAR_MULTI")));
+
+        assertEquals(1, result.get("items").size());
+        assertEquals("OK", item(result, "SAME_YEAR_MULTI").get("level").asText());
+        verify(fastApiClient, never()).listDocumentChunks(anyLong());
+    }
+
+    @Test
+    @DisplayName("전체 범위의 약한 구성원은 SKIPPED, 묶음 없는 문서 범위도 SKIPPED. 묶음 문서는 묶음 단위로 센다")
+    void skipped() throws Exception {
+        Document alone = save(null, 2026, null);
+        Document grouped = save(CALENDAR, 2026, null);
+        save(CALENDAR, 2025, null);
+
+        JsonNode all = run(Map.of("scope", "ALL", "items", List.of("WEAK_MEMBERS", "TAB_TABLES")));
+        assertEquals("SKIPPED", item(all, "WEAK_MEMBERS").get("level").asText());
+        assertTrue(item(all, "WEAK_MEMBERS").get("reason").asText().startsWith("전체 범위"));
+        assertEquals(4, item(all, "TAB_TABLES").get("summary").get("withTabs").asInt());
+        assertEquals(List.of("NO_GROUP", "NO_GROUP"), texts(item(all, "TAB_TABLES").get("rows"), "reason"));
+        verify(fastApiClient, never()).findGroupCandidates(anyLong(), any());
+
+        JsonNode single = run(Map.of("scope", "DOCUMENT", "documentId", alone.getId(),
+                "items", List.of("WEAK_MEMBERS")));
+        assertEquals("SKIPPED", item(single, "WEAK_MEMBERS").get("level").asText());
+        assertFalse(item(single, "WEAK_MEMBERS").get("reason").asText().startsWith("전체 범위"));
+
+        JsonNode member = run(Map.of("scope", "DOCUMENT", "documentId", grouped.getId(),
+                "items", List.of("TAB_TABLES")));
+        assertEquals(4, item(member, "TAB_TABLES").get("summary").get("withTabs").asInt());
+    }
+
+    @Test
+    @DisplayName("잘못된 요청 400, 없는 문서와 묶음과 검사는 404")
+    void errors() throws Exception {
+        mockMvc.perform(post("/api/admin/checks").header("Authorization", bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"scope\":\"DOCUMENT\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/admin/checks").header("Authorization", bearer())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"scope\":\"GROUP\",\"groupKey\":\"가나대학 없는 묶음\"}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/admin/checks").header("Authorization", bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"scope\":\"DOCUMENT\",\"documentId\":987654}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/admin/checks/987654").header("Authorization", bearer()))
+                .andExpect(status().isNotFound());
+    }
+
+    // ---- 도우미
+
+    private JsonNode run(Map<String, Object> body) throws Exception {
+        String started = mockMvc.perform(post("/api/admin/checks").header("Authorization", bearer())
+                        .contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsString(body)))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        long checkId = JSON.readTree(started).get("data").get("checkId").asLong();
+        for (int i = 0; i < 100; i++) {
+            String response = mockMvc.perform(get("/api/admin/checks/" + checkId).header("Authorization", bearer()))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            JsonNode data = JSON.readTree(response).get("data");
+            if (!"RUNNING".equals(data.get("status").asText())) {
+                assertEquals("DONE", data.get("status").asText());
+                return data;
+            }
+            sleep();
+        }
+        return fail("검사가 끝나지 않았습니다. checkId=" + checkId);
+    }
+
+    private static JsonNode item(JsonNode result, String name) {
+        for (JsonNode item : result.get("items")) {
+            if (name.equals(item.get("item").asText())) {
+                return item;
+            }
+        }
+        return fail("항목이 없습니다: " + name);
+    }
+
+    private static List<Long> longs(JsonNode array) {
+        return java.util.stream.StreamSupport.stream(array.spliterator(), false).map(JsonNode::asLong).toList();
+    }
+
+    private static List<String> texts(JsonNode rows, String field) {
+        return java.util.stream.StreamSupport.stream(rows.spliterator(), false)
+                .map(row -> row.get(field).asText()).toList();
+    }
+
+    private static FastApiDocumentChunkResponse chunk(Map<String, Object> metadata) {
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("id", "가나대학-0");
+        raw.put("chunk_index", 0);
+        raw.put("content", "가나대학 예시 청크");
+        raw.put("metadata", metadata);
+        return JSON.convertValue(raw, FastApiDocumentChunkResponse.class);
+    }
+
+    private Document save(String groupKey, Integer academicYear, String sha) {
+        Document doc = Document.create(admin, null, "f.pdf", "가나대학 문서", 10L, "application/pdf",
+                new DocumentSource(null, null, null, academicYear), sha);
+        doc.applyEdition(new DocumentEdition(groupKey, false));
+        doc.completeProcessing(3, 10L);
+        return documentRepository.save(doc);
+    }
+
+    private static void sleep() {
+        try {
+            Thread.sleep(50);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private String bearer() {
+        return "Bearer " + jwtProvider.generateToken(admin.getUsername(), User.Role.ADMIN.name(), admin.getId());
+    }
+}
