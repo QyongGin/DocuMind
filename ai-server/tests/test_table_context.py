@@ -134,3 +134,50 @@ def test_symbol_rule_marks_only_lines_after_table():
         ("※ 단위: 명", False, None)]
     assert [(line["text"], line["candidate"], line["source"]) for line in item["lines_after"]] == [
         ("※ 3월 기준", True, "symbol_rule")]
+
+
+def test_lines_after_follow_original_order_when_notes_moved_into_table_chunk():
+    # 색인은 표 바로 뒤 주석 줄을 표 청크로 옮기고, 기호 없는 글 줄 뒤의 주석 줄은 표 청크에 복사한다(글 청크에도 남는다).
+    # 원문 순서: ※ 한 학기, 성적 기준, ※ 신청 기간
+    blocks = [
+        {"chunk_index": 0, "text": "|구분|금액|\n|---|---|\n|성적|50%|\n※ 한 학기에 하나만\n※ 신청 기간은 따로 알림",
+         "table_numbers": [1], "title": ""},
+        {"chunk_index": 1, "text": "성적은 직전 학기 기준\n※ 신청 기간은 따로 알림", "table_numbers": [], "title": ""},
+        {"chunk_index": 2, "text": "## 문의\n학생지원팀", "table_numbers": [], "title": ""},
+    ]
+    item = table_context.table_contexts(blocks)[0]
+    assert [(line["n"], line["text"]) for line in item["lines_after"]] == [
+        (1, "※ 한 학기에 하나만"), (2, "성적은 직전 학기 기준"), (3, "※ 신청 기간은 따로 알림"), (4, "## 문의")]
+
+
+HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>가나대학 장학금 안내</title></head><body>
+<h1>가나대학 장학금 안내</h1><p>가나대학은 재학생에게 교내 장학금을 지급합니다.</p>
+<h2>가. 교내 장학금</h2><p>○: 지급, ×: 지급 안 함</p>
+<table><tr><th>장학 구분</th><th>대상</th><th>금액</th></tr>
+<tr><td>성적 우수</td><td>평점 3.5 이상</td><td>등록금 50%</td></tr>
+<tr><td>근로</td><td>교내 근로 학생</td><td>시간당 1만 원</td></tr></table>
+<p>※ 장학금은 한 학기에 하나만 받을 수 있음</p>
+<p>성적은 직전 학기 성적을 기준으로 함</p>
+<p>※ 신청 기간은 학기마다 따로 알림</p>
+<h2>나. 문의</h2><p>학생지원팀</p></body></html>"""
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+def test_uploaded_html_lines_after_keep_original_order(index, excluded):
+    client = TestClient(main.app)
+    response = client.post("/documents", files={"file": ("가나대학_장학금_안내.html", HTML.encode())},
+                           data={"document_id": "882", "search_excluded": str(excluded).lower()})
+    assert response.status_code == 200
+    item = client.get("/documents/882/table-context").json()[0]
+    assert _texts(item["lines_after"]) == [
+        "※ 장학금은 한 학기에 하나만 받을 수 있음", "성적은 직전 학기 성적을 기준으로 함",
+        "※ 신청 기간은 학기마다 따로 알림", "## 나. 문의"]
+    assert [line["n"] for line in item["lines_after"]] == [1, 2, 3, 4]
+
+
+def test_line_limit_counts_moved_notes_too():
+    blocks = [{"chunk_index": 0, "text": "|가|나|\n|---|---|\n|1|2|\n※ 주석 1\n※ 주석 2", "table_numbers": [1], "title": ""},
+              {"chunk_index": 1, "text": "\n".join(f"뒤 줄 {i}" for i in range(20)), "table_numbers": [], "title": ""}]
+    lines = table_context.table_contexts(blocks)[0]["lines_after"]
+    assert len(lines) == table_context.AFTER_MAX
+    assert lines[0]["text"] == "※ 주석 1" and lines[-1]["text"] == "뒤 줄 11"
