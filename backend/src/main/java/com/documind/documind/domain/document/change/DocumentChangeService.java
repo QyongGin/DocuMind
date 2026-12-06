@@ -598,9 +598,18 @@ public class DocumentChangeService {
         return changeRepository.findLaterChange(change.getId(), Status.APPLIED, DocumentChange.Kind.INDEX_SYNC);
     }
 
-    private boolean revertible(DocumentChange change) {
-        return change.getStatus() == Status.APPLIED && !NOT_REVERTIBLE.contains(change.getKind())
-                && laterChange(change) == null;
+    // 되돌릴 수 없는 까닭 코드. 되돌릴 수 있으면 null
+    private String revertBlockedReason(DocumentChange change) {
+        if (NOT_REVERTIBLE.contains(change.getKind())) {
+            return "KIND_NOT_REVERTIBLE";
+        }
+        return switch (change.getStatus()) {
+            case APPLYING -> "APPLYING";
+            case REVERTED -> "ALREADY_REVERTED";
+            case FAILED -> "FAILED";
+            case MISMATCH -> "MISMATCH";
+            case APPLIED -> laterChange(change) == null ? null : "NOT_LATEST";
+        };
     }
 
     // 되돌리기로 검토 대기가 된 문서에 열린 검토가 없으면 새로 연다(초안은 B3 검토 API가 채운다)
@@ -617,7 +626,8 @@ public class DocumentChangeService {
 
     private DocumentChangeResponse response(DocumentChange change, List<DocumentChangeItem> items) {
         String createdBy = userRepository.findById(change.getCreatedBy()).map(User::getUsername).orElse(null);
-        return DocumentChangeResponse.of(change, items, createdBy, revertible(change), preview(change),
+        String blocked = revertBlockedReason(change);
+        return DocumentChangeResponse.of(change, items, createdBy, blocked == null, blocked, preview(change),
                 notesLedgerMissing(items));
     }
 

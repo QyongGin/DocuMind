@@ -165,7 +165,7 @@ public class ChangePreviewService {
                     .forEach(c -> warnings.add(new ChangePreview.Warning(ChangePreview.WarningCode.YEAR_MISSING,
                             groupKey, null, c.documentId(),
                             "문서 " + c.documentId() + "에 학년도가 없어 해 탭에 들지 않아요.")));
-            if (documentsAfter == 1 && documentsBefore > 1) {
+            if (documentsAfter == 1) {
                 warnings.add(new ChangePreview.Warning(ChangePreview.WarningCode.GROUP_EMPTIED, groupKey, null, null,
                         "이 묶음에 문서가 하나만 남아 해 탭이 뜨지 않아요."));
             }

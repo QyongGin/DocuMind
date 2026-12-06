@@ -43,7 +43,7 @@ public record ChangePreview(int tablesBefore, int tablesAfter, List<Table> gaine
         MULTI_MATCH_IN_YEAR,
         /** 묶음에 든 문서에 학년도가 없어 탭에 들지 않는다. */
         YEAR_MISSING,
-        /** 작업 뒤 문서가 하나만 남는 묶음. */
+        /** 작업이 건드린 묶음 가운데 작업 뒤 문서가 하나뿐인 묶음(해 탭이 뜨지 않는다). */
         GROUP_EMPTIED
     }
 
