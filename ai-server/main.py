@@ -5294,6 +5294,44 @@ def _document_table_context(document_id: int) -> list[dict]:
     return items
 
 
+def _distinct_with_null(values: list) -> list:
+    """서로 다른 값을 정렬해 두고, 값이 없는 항목이 있으면 끝에 None을 하나 둔다."""
+    present = sorted({value for value in values if value is not None}, key=lambda value: (str(type(value)), value))
+    return present + ([None] if any(value is None for value in values) else [])
+
+
+def _document_index_summary(document_id: int) -> dict:
+    """문서 하나의 색인 요약(관리자 검사용). 네 컬렉션 항목 수, 묶음 값과 학년도의 서로 다른 값, 검색 제외와 대장 표시.
+
+    묶음 값과 학년도는 documents, source_blocks, retrieval_chunks 항목에서 모은다(표 소개 글은 묶음 값을 싣지 않는다).
+    검색 제외 문서는 source_blocks에만 있다. 항목이 없으면 0들로 답하고, 읽지 못하면 예외를 그대로 낸다.
+    """
+    document_key = str(document_id)
+    counts: dict[str, int] = {}
+    groups: list = []
+    years: list = []
+    flags = {SEARCH_EXCLUDED_METADATA_KEY: False, NOTES_REVIEWED_METADATA_KEY: False}
+    for name, (chroma_collection, _) in _metadata_patch_targets().items():
+        metadatas = _get_collection_entries_paged(
+            chroma_collection, where={"document_id": document_key}, include=["metadatas"])["metadatas"]
+        counts[name] = len(metadatas)
+        for meta in metadatas:
+            meta = meta or {}
+            for key in flags:
+                flags[key] = flags[key] or meta.get(key) is True
+            if name != TABLE_CARD_COLLECTION_NAME:
+                groups.append(meta.get(GROUP_KEY_METADATA_KEY))
+                years.append(_metadata_int(meta.get("academic_year")))
+    return {
+        "document_id": document_id,
+        "collections": counts,
+        "group_keys": _distinct_with_null(groups),
+        "academic_years": _distinct_with_null(years),
+        "search_excluded": flags[SEARCH_EXCLUDED_METADATA_KEY],
+        "notes_reviewed": flags[NOTES_REVIEWED_METADATA_KEY],
+    }
+
+
 def _table_card_id(document_id: object, table_number: int) -> str:
     """표 소개 글의 Chroma id. 표(문서 번호, 표 번호)마다 하나다."""
     return f"{document_id}_table_{table_number}_card"
@@ -8178,6 +8216,16 @@ async def patch_document_metadata(document_id: int, request: DocumentMetadataPat
         return await asyncio.to_thread(_patch_document_metadata, document_id, values)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=f"색인에 없는 문서입니다: {document_id}") from error
+
+
+@app.get("/documents/{document_id}/index-summary")
+async def get_document_index_summary(document_id: int):
+    """관리자 검사의 색인 어긋남용 문서 색인 요약. 검색 제외 문서도 source_blocks로 센다. 색인에 없으면 0들로 답한다."""
+    try:
+        return await asyncio.to_thread(_document_index_summary, document_id)
+    except Exception as error:
+        logger.exception("[index_summary] document_id=%s failed", document_id)
+        raise HTTPException(status_code=503, detail="색인을 읽지 못했습니다.") from error
 
 
 @app.get("/documents/{document_id}/chunks")
