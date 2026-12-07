@@ -185,6 +185,9 @@ class SseStreamingContext {
             answerStored = true;
             normallyCompleted = true;
         }
+        if (screenAnswer.pointerWithoutTable()) {
+            log.info("붙일 표가 없는 표 안내 답을 거절 문장으로 바꿈. messageId={}", messageId);
+        }
         saveTrace(node.get("trace"));
         // 확인 줄로 시작했는데 결론 줄머리가 오지 않은 답은 붙잡아 둔 원문을 끝에 흘린다. 화면은 곧 done의 답으로 바뀐다
         sendVisible(citationFilter.accept(workingLineFilter.flush()));

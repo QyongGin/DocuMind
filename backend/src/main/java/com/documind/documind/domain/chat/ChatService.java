@@ -86,6 +86,9 @@ public class ChatService {
 
         // 5. 메시지에 화면용 답·모델 원문·sourceDocs를 채움. @Transactional dirty checking으로 자동 UPDATE
         message.complete(screenAnswer.text(), fastApiResponse.getAnswer(), sourceDocsJson, screenAnswer.refusedOnly());
+        if (screenAnswer.pointerWithoutTable()) {
+            log.info("붙일 표가 없는 표 안내 답을 거절 문장으로 바꿈. messageId={}", message.getId());
+        }
 
         // 6. 세션의 마지막 활동 시각 갱신. 사이드바 목록의 최신 활동 순 정렬에 사용
         chatSessionRepository.updateUpdatedAt(session.getId(), LocalDateTime.now());
@@ -318,6 +321,7 @@ public class ChatService {
                 screenAnswer == null ? List.of() : screenAnswer.citedSources(),
                 screenAnswer != null && screenAnswer.refusedOnly(),
                 screenAnswer != null && screenAnswer.workingLinesRemoved(),
+                screenAnswer != null && screenAnswer.pointerWithoutTable(),
                 screenAnswer == null ? List.of() : answerTableLoader.load(screenAnswer.tableRefs(), message.getQuestion()).lookups(),
                 sources,
                 trace

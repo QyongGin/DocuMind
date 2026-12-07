@@ -23,7 +23,8 @@ import java.util.stream.Stream;
  * <p>출처 번호({@code [출처 N]}, {@code (출처 N)})를 지우고, 답이 쓴 근거(N번째 출처)의 문서 게시 정보로 참고한 문서를 만든다.
  * 거절 문장만 있는 답에는 정해 둔 안내를 붙이고 참고한 문서를 보이지 않는다. 확인 줄로 시작하고 결론 줄이 있는 답은
  * 결론 줄머리 뒤의 글만 보인다({@link WorkingLines}). 답이 쓴 근거가 표 블록(표 번호가 있는 블록)이면 그 표를 보여 줄 표로 고른다.
- * 답 글에 표 안내 문장이 있는지는 보지 않는다(표 블록을 인용하고 값을 글로 답해도 화면에 원본 표가 나와야 한다). 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
+ * 답 글에 표 안내 문장이 있는지는 보지 않는다(표 블록을 인용하고 값을 글로 답해도 화면에 원본 표가 나와야 한다). 다만 표 안내 문장이 있는데
+ * 보여 줄 표가 하나도 없으면 거절 문장만 있는 답으로 바꾼다(#391). 출처 번호는 확인 줄까지 포함한 원문 전체에서 모은다. 같은 원문과
  * 출처 목록이면 결과가 같아서, 대화 기록을 다시 열 때도 저장한 원문으로 다시 만든다.</p>
  */
 @Component
@@ -56,6 +57,7 @@ public class ScreenAnswerMaker {
     private final DocumentRepository documentRepository;
     private final String refusalSentence;
     private final RefusalGuidance refusalGuidance;
+    private final String tablePointerSentence;
 
     /**
      * @param documentRepository 참고한 문서의 게시 정보를 읽는다
@@ -63,15 +65,18 @@ public class ScreenAnswerMaker {
      * @param retryHint          정해 둔 안내: 다시 묻는 방법
      * @param contactLabel       정해 둔 안내: 문의처 안내 이름
      * @param contactUrl         정해 둔 안내: 문의처 안내 주소
+     * @param tablePointerSentence 모델이 학습으로 쓰는 표 안내 문장. 이 문장이 있는데 보여 줄 표가 없는 답은 거절 문장으로 바꾼다. 비어 있으면 바꾸지 않는다
      */
     public ScreenAnswerMaker(DocumentRepository documentRepository,
                              @Value("${chat.answer.refusal-sentence}") String refusalSentence,
                              @Value("${chat.answer.retry-hint}") String retryHint,
                              @Value("${chat.answer.contact-label}") String contactLabel,
-                             @Value("${chat.answer.contact-url}") String contactUrl) {
+                             @Value("${chat.answer.contact-url}") String contactUrl,
+                             @Value("${chat.answer.table-pointer-sentence}") String tablePointerSentence) {
         this.documentRepository = documentRepository;
         this.refusalSentence = refusalSentence.strip();
         this.refusalGuidance = new RefusalGuidance(retryHint, contactLabel, contactUrl);
+        this.tablePointerSentence = comparable(tablePointerSentence);
     }
 
     /**
@@ -101,15 +106,34 @@ public class ScreenAnswerMaker {
         String text = conclusion.orElseGet(() -> screenText(raw));
         boolean workingLinesRemoved = conclusion.isPresent();
         if (text.equals(refusalSentence)) {
-            return new ScreenAnswer(text, List.of(), refusalGuidance, List.copyOf(cited), findLinks(text),
-                    workingLinesRemoved, List.of(), List.of());
+            return refusal(cited, workingLinesRemoved, false);
         }
         List<Map<String, Object>> citedSources = citedSources(cited, sources);
         Map<Long, Document> documents = activeDocuments(
                 citedSources.stream().flatMap(source -> documentId(source).stream()).distinct().toList());
+        List<TableRef> tableRefs = tableRefs(citedSources, documents);
+        // 표 안내 문장만 나가고 표가 붙지 않는 답을 막는다. 거절 답과 같은 모양이라 못 답한 질문에도 모인다
+        if (tableRefs.isEmpty() && pointsToTable(text)) {
+            return refusal(cited, workingLinesRemoved, true);
+        }
         return new ScreenAnswer(text, references(documents), null, List.copyOf(cited), findLinks(text),
-                workingLinesRemoved, tableRefs(citedSources, documents),
-                List.copyOf(documents.keySet()));
+                workingLinesRemoved, tableRefs, List.copyOf(documents.keySet()), false);
+    }
+
+    // 거절 문장만 있는 답. 정해 둔 안내를 붙이고 참고한 문서와 표는 붙이지 않는다
+    private ScreenAnswer refusal(List<Integer> cited, boolean workingLinesRemoved, boolean pointerWithoutTable) {
+        return new ScreenAnswer(refusalSentence, List.of(), refusalGuidance, List.copyOf(cited),
+                findLinks(refusalSentence), workingLinesRemoved, List.of(), List.of(), pointerWithoutTable);
+    }
+
+    // 표 안내 문장이 있는 답인지
+    private boolean pointsToTable(String text) {
+        return !tablePointerSentence.isEmpty() && comparable(text).contains(tablePointerSentence);
+    }
+
+    // 공백과 마침표를 지운 글. 모델이 띄어쓰기나 끝 마침표를 달리 써도 같은 문장으로 본다
+    private static String comparable(String text) {
+        return text.replaceAll("[\\s.]", "");
     }
 
     // 출처 번호(문장 맨 앞이면 붙은 '에 따르면'까지)를 지우고 꺾쇠 친 링크를 푼 화면 글

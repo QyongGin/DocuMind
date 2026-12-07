@@ -15,6 +15,7 @@ import java.util.Map;
  * @param citedSources     답이 쓴 근거 번호(화면에서 지운 출처 번호)
  * @param guidanceAttached 거절 문장만 나가 정해 둔 안내를 붙였는지
  * @param workingLinesRemoved 원문의 확인 줄과 결론 줄머리를 떼고 결론만 화면에 보였는지
+ * @param pointerWithoutTable 표 안내 문장이 있는데 보여 줄 표가 없어 화면 답을 거절 문장으로 바꿨는지
  * @param tables           보여 줄 표마다의 조회 결과. 답할 때가 아니라 이 정보를 열 때 다시 조회한 것이다
  * @param sources          근거 후보. N번째가 프롬프트의 [출처 N]이다
  * @param trace            처리 기록(프롬프트, 단계별 걸린 초, 후보별 검색 점수, 모델 설정). 보관 기간이 지났거나 없으면 null
@@ -28,6 +29,7 @@ public record ChatDevInfoResponse(
         List<Integer> citedSources,
         boolean guidanceAttached,
         boolean workingLinesRemoved,
+        boolean pointerWithoutTable,
         List<AnswerTables.Lookup> tables,
         List<Map<String, Object>> sources,
         Map<String, Object> trace

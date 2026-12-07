@@ -67,7 +67,7 @@ class ChatAnswerTableTest {
             mock(ChatStreamPersistenceService.class),
             enricher,
             new ScreenAnswerMaker(documentRepository, "학교 홈페이지 안내에서 찾지 못했습니다.", "다시 질문하기", "전화번호 안내",
-                    "https://www.ganada.ac.kr/phone"),
+                    "https://www.ganada.ac.kr/phone", "아래 표에서 확인하세요."),
             new AnswerTableLoader(fastApiClient, documentRepository, 2),
             promptConfigService,
             fastApiClient,
