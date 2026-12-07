@@ -23,7 +23,7 @@ from pathlib import Path
 from data import load_pairs, split_examples, to_preference
 from model_recipe import DEFAULT_RECIPE_DIR, load_recipe
 from official_tokenizer import input_ids_of, load_tokenizer
-from train_qlora import sha256_of, tokenizer_record
+from train_qlora import adapter_weights_sha256, sha256_of, tokenizer_record
 
 # 설계 §4: DPO에 선호 답 가능도를 더한다. 비선호 답만 눌러 다른 틀린 답이 느는 것을 막는다
 LOSS_TYPES = ["sigmoid", "sft"]
@@ -85,7 +85,7 @@ def main() -> None:
     adapter = Path(args.adapter).expanduser()
     if (out / "adapter").resolve() == adapter.resolve():
         raise SystemExit(f"결과 어댑터 자리({out / 'adapter'})가 시작 어댑터와 같다 — 3회차 어댑터를 덮어쓰지 않게 다른 --out을 준다")
-    start_adapter_sha256 = sha256_of(adapter / "adapter_model.safetensors")
+    start_adapter_sha256 = adapter_weights_sha256(adapter)
     pairs = load_pairs(args.data)
     train, valid = split_examples(pairs, valid_size=valid_count(len(pairs), args.valid_ratio), seed=args.seed, key="pair")
     if args.limit:

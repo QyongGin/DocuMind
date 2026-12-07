@@ -10,7 +10,7 @@
 | `check_lengths.py` | 학습 파일의 길이를 그 모델의 토크나이저와 학습 틀로 세어, 학습 최대 길이와 서빙 문맥을 넘는 예시를 알려 준다(가중치 없이 맥북에서도 된다) |
 | `reshard_weights.py` | 파일 하나짜리 원본 가중치를 4GB 조각으로 나눈다(RAM보다 큰 파일은 학습 서버에서 열리지 않는다) |
 | `sliding_attention.py` | 창 주의를 창에 드는 칸만 계산한다(묶음 1, 패딩 없음, 캐시 없음일 때만. 다르면 멈춘다) |
-| `train_qlora.py` | 4비트 원본 + LoRA 어댑터로 답 부분만 학습한다. 위 확인과 예시가 최대 길이 안인지를 먼저 본다 |
+| `train_qlora.py` | 4비트 원본 + LoRA 어댑터로 답 부분만 학습한다. 위 확인과 예시가 최대 길이 안인지를 먼저 본다. 학습한 어댑터에서 이어 학습도 한다(8절) |
 | `train_dpo.py` | 4회차: 3회차 어댑터를 이어 선호 쌍으로 학습한다(DPO + 선호 답 가능도). 같은 확인을 먼저 한다(7절) |
 | `merge_adapter.py` | 어댑터를 bf16 원본에 합쳐 Hugging Face 폴더로 저장한다(GPU에서, 또는 텐서 하나씩) |
 | `../../deploy/models/convert.sh` | 합친 폴더를 운영 모델과 같은 도구(llama.cpp b11312)로 4비트 GGUF로 바꾼다(`SOURCE_DIR`) |
@@ -203,6 +203,13 @@ python merge_adapter.py --recipe ../../deploy/models/gemma4-12b --model ~/models
 ```
 
 학습 몫과 검증 몫을 문서 단위로 미리 나눠 두 파일로 만들었으면 `--valid-size` 대신 `--valid-data <검증 파일>`을 준다. `--data` 전체가 학습 몫이 되고, 검증 몫을 떼어 내지 않으므로 `meta.group_id`가 없어도 된다. `run_manifest.json`의 `valid_data_sha256`에 검증 파일 해시가 남는다.
+
+이미 학습한 어댑터에서 이어 학습하려면 `--adapter`에 그 어댑터 폴더(결과의 `adapter`나 `checkpoints/checkpoint-<걸음>`)를 준다. 어댑터 가중치에서 시작하고 옵티마이저와 학습률 일정은 새로 시작한다. 어댑터의 `adapter_config.json`이 지금 인자(`--lora-r`, `--lora-alpha`, 모델 설정의 대상 층, `--model`)와 다르면 다른 칸을 모두 찍고 학습 전에 멈춘다. 결과 폴더에는 체크포인트를 쓰고 오래된 것을 지우므로 시작 어댑터가 `--out` 안에 있어도 멈춘다. 학습률, 반복 수, 준비 걸음 몫(`--warmup-ratio`, 기본 0.05)은 새 학습과 같이 따로 준다. `run_manifest.json`의 `continued`와 `start_adapter`(경로, 가중치 SHA256, 어댑터 설정)에 시작 어댑터가 남는다. 합치기와 변환은 새 학습의 어댑터와 같다.
+
+```bash
+python train_qlora.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --adapter <시작 어댑터 폴더> --data <보완 학습 파일> --valid-data <검증 파일> --out ~/runs/<새 이름>-smoke --max-length 15500 --epochs 1 --learning-rate <학습률> --limit 20 --max-steps 4
+python train_qlora.py --recipe ../../deploy/models/gemma4-12b --model ~/models/gemma-4-12B-it-sharded --adapter <시작 어댑터 폴더> --data <보완 학습 파일> --valid-data <검증 파일> --out ~/runs/<새 이름> --max-length 15500 --epochs <반복 수> --learning-rate <학습률>
+```
 
 변환과 등록은 A.X와 같다. 새 모델 폴더의 `recipe.env`에 `TEMPLATE_DIR=deploy/models/gemma4-12b`, `EXPECTED_PROMPT_TOKENS=14`, `OLLAMA_RUN_FLAGS=--think=false`를 둔다(라이선스 전문은 `TEMPLATE_DIR`의 `LICENSE`를 쓴다). 합친 폴더와 16비트 GGUF가 각각 약 24GB라 디스크 여유를 먼저 본다.
 
