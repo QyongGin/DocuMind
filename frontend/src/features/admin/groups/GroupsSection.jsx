@@ -280,7 +280,6 @@ export default function GroupsSection({ params, onNavigate }) {
     <section ref={rootRef} className="admin-view admin-groups" aria-labelledby="admin-groups-title">
       <div className="admin-section__header">
         <div>
-          <p>Groups</p>
           <h1 id="admin-groups-title">묶음 관리</h1>
         </div>
       </div>

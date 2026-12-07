@@ -30,7 +30,6 @@ export default function GuideSection({ params = {}, onNavigate }) {
     <section className="admin-view admin-guide" aria-labelledby="admin-guide-title">
       <div className="admin-section__header">
         <div>
-          <p>Guide</p>
           <h1 id="admin-guide-title">안내</h1>
         </div>
       </div>
