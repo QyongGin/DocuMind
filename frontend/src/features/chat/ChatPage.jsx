@@ -11,8 +11,19 @@ import { AnswerEvidence } from './AnswerEvidence.jsx'
 import { DevInfoPanel } from './DevInfoPanel.jsx'
 import inqLogoUrl from '../../images/inq-logo.png'
 import inqSymbolUrl from '../../images/inq-symbol.png'
+import './chat.css'
 
 const TOKEN_FLUSH_INTERVAL_MS = 50
+const COMPOSER_MIN_HEIGHT = 40
+const COMPOSER_MAX_HEIGHT = 136
+// 이 폭부터 대화 목록을 화면 옆에 둔다. 더 좁으면 대화 위에 덮어 연다(chat.css의 같은 값과 맞춘다)
+const WIDE_LAYOUT_QUERY = '(min-width: 834px)'
+// 첫 화면에서 누르면 바로 묻는 예시 질문
+const EXAMPLE_QUESTIONS = ['휴학 신청 기간이 언제예요?', '장학금은 어떻게 신청해요?', '등록금 납부 기간을 알려 주세요']
+
+function isWideLayout() {
+  return typeof window === 'undefined' ? true : window.matchMedia(WIDE_LAYOUT_QUERY).matches
+}
 
 function NewChatIcon() {
   return (
@@ -27,6 +38,14 @@ function SidebarIcon() {
     <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
       <path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v10A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17V7A1.5 1.5 0 0 1 5 5.5Z" />
       <path d="M9 5.5v13" />
+    </svg>
+  )
+}
+
+function SendIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+      <path d="M12 19V5M6 11l6-6 6 6" />
     </svg>
   )
 }
@@ -89,29 +108,12 @@ function LoadingDots() {
   )
 }
 
-function LoginIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
-      <path d="M15 3.8h3.2A1.8 1.8 0 0 1 20 5.6v12.8a1.8 1.8 0 0 1-1.8 1.8H15" />
-      <path d="m10 8 4 4-4 4M14 12H4" />
-    </svg>
-  )
-}
-
 function ProfileIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
       <path d="M12 12.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" />
       <path d="M4.8 20a7.2 7.2 0 0 1 14.4 0" />
     </svg>
-  )
-}
-
-function BadgeButton({ className = '', onClick, label }) {
-  return (
-    <button type="button" className={`badge-button ${className}`} onClick={onClick} aria-label={label}>
-      <img src={inqSymbolUrl} alt="" />
-    </button>
   )
 }
 
@@ -196,9 +198,7 @@ function ChatPage() {
   const tokenFlushTimerRef = useRef(null)
   const [isLoggedIn, setIsLoggedIn] = useState(() => hasAccessToken())
   const [isProfileOpen, setIsProfileOpen] = useState(false)
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
-    typeof window === 'undefined' ? true : window.matchMedia('(min-width: 834px)').matches
-  )
+  const [isSidebarOpen, setIsSidebarOpen] = useState(isWideLayout)
   const [question, setQuestion] = useState('')
   const [submittedQuestion, setSubmittedQuestion] = useState('')
   const [messageId, setMessageId] = useState(null)
@@ -295,7 +295,7 @@ function ChatPage() {
     document
       .querySelectorAll('.chat-composer textarea')
       .forEach((textarea) => {
-        textarea.style.height = '38px'
+        textarea.style.height = `${COMPOSER_MIN_HEIGHT}px`
       })
   }, [question])
 
@@ -320,6 +320,7 @@ function ChatPage() {
   const openHistorySession = async (sessionId) => {
     if (!sessionId || isStreaming) return
 
+    closeSidebarOnNarrow()
     const shouldUseAuth = refreshLoginState()
     resetBufferedAnswerTokens()
     setErrorMessage('')
@@ -425,10 +426,19 @@ function ChatPage() {
     }
   }
 
+  // 좁은 화면에서는 대화 목록이 대화를 덮으므로 고른 뒤 닫는다
+  const closeSidebarOnNarrow = () => {
+    if (!isWideLayout()) setIsSidebarOpen(false)
+  }
+
   const startStream = (event) => {
     event.preventDefault()
+    submitQuestion(question)
+  }
 
-    const trimmedQuestion = question.trim()
+  // 입력창, 예시 질문, 오류 뒤 「다시 질문」이 함께 쓴다
+  const submitQuestion = (text) => {
+    const trimmedQuestion = text.trim()
     if (!trimmedQuestion || isStreaming) {
       return
     }
@@ -511,8 +521,8 @@ function ChatPage() {
   }
 
   const resizeComposer = (target) => {
-    target.style.height = '38px'
-    target.style.height = `${Math.min(target.scrollHeight, 120)}px`
+    target.style.height = `${COMPOSER_MIN_HEIGHT}px`
+    target.style.height = `${Math.min(target.scrollHeight, COMPOSER_MAX_HEIGHT)}px`
   }
 
   const handleQuestionChange = (event) => {
@@ -549,6 +559,7 @@ function ChatPage() {
     setIsStreaming(false)
     setIsProfileOpen(false)
     setDeleteTarget(null)
+    closeSidebarOnNarrow()
   }
 
   const handleLogout = async () => {
@@ -576,7 +587,7 @@ function ChatPage() {
     }
   }
 
-  const renderHistoryContent = (compact = false, allowDelete = !compact) => {
+  const renderHistoryContent = () => {
     if (isHistoryLoading) {
       return <p className="history-state">불러오는 중</p>
     }
@@ -590,42 +601,38 @@ function ChatPage() {
         <div key={session.sessionId} className="history-entry">
           <button
             type="button"
-            className={compact ? 'history-link' : 'history-card'}
+            className="history-card"
             onClick={() => openHistorySession(session.sessionId)}
             disabled={isStreaming}
           >
-            <strong>{session.title || '새 대화'}</strong>
+            {session.title || '새 대화'}
           </button>
-          {allowDelete && (
-            <button
-              type="button"
-              className="history-delete"
-              onClick={() => requestHistoryDelete(session)}
-              disabled={isStreaming}
-              aria-label={`${session.title || '대화'} 삭제`}
-            >
-              <DeleteIcon />
-            </button>
-          )}
+          <button
+            type="button"
+            className="history-delete"
+            onClick={() => requestHistoryDelete(session)}
+            disabled={isStreaming}
+            aria-label={`${session.title || '대화'} 삭제`}
+            title="삭제"
+          >
+            <DeleteIcon />
+          </button>
         </div>
       ))
     }
 
-    return <p className="history-state">최근 질문이 없습니다.</p>
+    return <p className="history-state">아직 질문이 없어요.</p>
   }
 
   const renderComposer = (home = false) => (
     <form className={home ? 'chat-composer chat-composer--home' : 'chat-composer'} onSubmit={startStream}>
-      <span className="composer-plus" aria-hidden="true">
-        <NewChatIcon />
-      </span>
       <label className="sr-only" htmlFor={home ? 'chat-question-home' : 'chat-question'}>질문 입력</label>
       <textarea
         id={home ? 'chat-question-home' : 'chat-question'}
         value={question}
         onChange={handleQuestionChange}
         onKeyDown={handleComposerKeyDown}
-        placeholder="질문하기"
+        placeholder="질문을 입력하세요"
         rows={1}
         disabled={isStreaming}
       />
@@ -634,8 +641,8 @@ function ChatPage() {
           <StopIcon />
         </button>
       ) : (
-        <button type="submit" className="composer-icon-button" disabled={!canSend} aria-label="질문 보내기">
-          ↑
+        <button type="submit" className="composer-icon-button" disabled={!canSend} aria-label="질문 보내기" title="질문 보내기">
+          <SendIcon />
         </button>
       )}
     </form>
@@ -646,33 +653,21 @@ function ChatPage() {
       className={[
         'chat-shell',
         isLoggedIn ? 'chat-shell--logged-in' : 'chat-shell--guest',
-        isLoggedIn && !isSidebarOpen ? 'chat-shell--sidebar-collapsed' : '',
+        isLoggedIn && isSidebarOpen ? 'chat-shell--sidebar-open' : '',
       ].filter(Boolean).join(' ')}
     >
-      {!isLoggedIn && (
-        <>
-          <Link className="guest-brand-link" to="/" aria-label="챗봇 홈">
-            <img src={inqLogoUrl} alt="InQ" />
-          </Link>
-          <Link className="login-shortcut" to="/admin/login" aria-label="로그인">
-            <LoginIcon />
-          </Link>
-        </>
-      )}
-
       {isLoggedIn && (
         <aside className="chat-sidebar" aria-label="대화 목록">
           <div className="chat-sidebar__brand">
             <button type="button" className="sidebar-brand-button" onClick={resetChat} aria-label="챗봇 홈">
-              <img className="sidebar-brand-button__logo" src={inqLogoUrl} alt="InQ" />
-              <img className="sidebar-brand-button__symbol" src={inqSymbolUrl} alt="" />
+              <img src={inqLogoUrl} alt="InQ" />
             </button>
             <button
               type="button"
-              className="sidebar-toggle sidebar-toggle--inside"
-              onClick={() => setIsSidebarOpen((prev) => !prev)}
-              aria-label={isSidebarOpen ? '사이드바 접기' : '사이드바 열기'}
-              title={isSidebarOpen ? '사이드바 접기' : '사이드바 열기'}
+              className="sidebar-toggle"
+              onClick={() => setIsSidebarOpen(false)}
+              aria-label="대화 목록 닫기"
+              title="대화 목록 닫기"
             >
               <SidebarIcon />
             </button>
@@ -684,22 +679,48 @@ function ChatPage() {
           </button>
 
           <div className="sidebar-section">
-            <span>최근 질문</span>
+            <h2>최근 질문</h2>
             <div className="history-list">
               {renderHistoryContent()}
             </div>
           </div>
 
           {isAdmin && (
-            <Link className="admin-home-link" to="/admin" aria-label="관리자 홈" title="관리자 홈">
+            <Link className="admin-home-link" to="/admin">
               <SettingsIcon />
+              관리자 화면
             </Link>
           )}
         </aside>
       )}
+      {isLoggedIn && isSidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-scrim"
+          onClick={() => setIsSidebarOpen(false)}
+          aria-label="대화 목록 닫기"
+        />
+      )}
 
       <section className="chat-main">
         <header className="chat-topbar">
+          {isLoggedIn ? (
+            !isSidebarOpen && (
+              <button
+                type="button"
+                className="sidebar-toggle"
+                onClick={() => setIsSidebarOpen(true)}
+                aria-label="대화 목록 열기"
+                title="대화 목록 열기"
+              >
+                <SidebarIcon />
+              </button>
+            )
+          ) : (
+            <Link className="chat-brand" to="/" onClick={resetChat} aria-label="챗봇 홈">
+              <img src={inqLogoUrl} alt="InQ" />
+            </Link>
+          )}
           {isLoggedIn ? (
             <div className="profile-menu" ref={profileMenuRef}>
               <button
@@ -734,8 +755,8 @@ function ChatPage() {
               )}
             </div>
           ) : (
-            <Link className="chat-topbar__auth" to="/admin/login" aria-label="로그인">
-              <LoginIcon />
+            <Link className="chat-topbar__login" to="/admin/login">
+              로그인
             </Link>
           )}
         </header>
@@ -751,11 +772,9 @@ function ChatPage() {
                 )}
 
                 <div className="assistant-cluster">
-                  <span className="avatar avatar--assistant" aria-hidden="true">
-                    <img src={inqSymbolUrl} alt="" />
-                  </span>
                   <article className="answer-card">
                     <div className="answer-card__header">
+                      <img src={inqSymbolUrl} alt="" />
                       <strong>인하공전 AI 답변</strong>
                     </div>
                     {answer ? (
@@ -763,17 +782,24 @@ function ChatPage() {
                         {renderAnswerWithLinks(answer, isStreaming ? [] : links)}
                         {isStreaming && <span className="typing-caret" aria-hidden="true" />}
                       </p>
-                    ) : (
-                      <p className="muted">
-                        {isStreaming ? (
-                          <span className="answer-loading">
-                            학교 안내 문서를 찾고 답변을 작성하고 있습니다
-                            <LoadingDots />
-                          </span>
-                        ) : '답변 대기 중'}
+                    ) : isStreaming ? (
+                      <p className="answer-loading">
+                        학교 안내 문서를 찾고 답변을 작성하고 있습니다
+                        <LoadingDots />
                       </p>
+                    ) : (
+                      !errorMessage && <p className="answer-stopped">답변을 멈췄어요.</p>
                     )}
-                    {errorMessage && <p className="error">{errorMessage}</p>}
+                    {errorMessage && (
+                      <div className="answer-error">
+                        <p>{errorMessage}</p>
+                        {submittedQuestion && (
+                          <button type="button" className="answer-retry" onClick={() => submitQuestion(submittedQuestion)}>
+                            다시 질문
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </article>
                 </div>
 
@@ -788,7 +814,8 @@ function ChatPage() {
 
                 {isAdmin && messageId && !isStreaming && <DevInfoPanel key={messageId} messageId={messageId} />}
 
-                <div className="feedback-bar" aria-label="답변 피드백">
+                {answer && !isStreaming && !errorMessage && (
+                <div className="feedback-bar" role="group" aria-label="답변 피드백">
                   <button
                     type="button"
                     className={
@@ -825,12 +852,22 @@ function ChatPage() {
                     </span>
                   )}
                 </div>
+                )}
               </>
             ) : (
               <div className="chat-welcome">
                 <h1>무엇을 도와드릴까요?</h1>
-                <p>입학, 학사, 장학, 휴학·복학 안내를 학교 문서에 근거해 답변합니다.</p>
+                <p>입학, 학사, 장학, 휴학과 복학 안내를 학교 문서에서 찾아 답변합니다.</p>
                 {renderComposer(true)}
+                <ul className="example-questions" aria-label="예시 질문">
+                  {EXAMPLE_QUESTIONS.map((example) => (
+                    <li key={example}>
+                      <button type="button" className="example-question" onClick={() => submitQuestion(example)}>
+                        {example}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>
