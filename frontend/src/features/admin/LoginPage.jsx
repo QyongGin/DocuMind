@@ -1,12 +1,22 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { login } from '../../services/authApi.js'
 import { hasAccessToken } from '../../services/authStorage.js'
 import inqLogoUrl from '../../images/inq-logo.png'
+import './login.css'
+
+// 로그인 유형. 학번 로그인은 학교 포털 연동 전이라 안내만 보인다
+const LOGIN_TYPES = [
+  { id: 'admin', label: '관리자', identifierLabel: '아이디' },
+  { id: 'student', label: '학번', identifierLabel: '학번' },
+]
 
 function LoginPage() {
   const navigate = useNavigate()
-  const [loginType, setLoginType] = useState('student')
+  const identifierId = useId()
+  const passwordId = useId()
+  const messageId = useId()
+  const [loginType, setLoginType] = useState('admin')
   const [studentId, setStudentId] = useState('')
   const [studentPassword, setStudentPassword] = useState('')
   const [adminUsername, setAdminUsername] = useState('')
@@ -19,6 +29,9 @@ function LoginPage() {
     return <Navigate to="/admin" replace />
   }
 
+  const isStudent = loginType === 'student'
+  const activeType = LOGIN_TYPES.find((type) => type.id === loginType)
+
   const switchLoginType = (nextType) => {
     setLoginType(nextType)
     setErrorMessage('')
@@ -30,8 +43,8 @@ function LoginPage() {
     setErrorMessage('')
     setNoticeMessage('')
 
-    if (loginType === 'student') {
-      setNoticeMessage('학생 로그인은 학교 포털 연동 이슈에서 연결합니다.')
+    if (isStudent) {
+      setNoticeMessage('학번 로그인은 학교 포털과 연결한 뒤에 쓸 수 있어요.')
       return
     }
 
@@ -46,105 +59,75 @@ function LoginPage() {
     }
   }
 
-  const canSubmit = loginType === 'student'
-    ? studentId.trim() && studentPassword
-    : adminUsername.trim() && adminPassword
+  const canSubmit = isStudent ? studentId.trim() && studentPassword : adminUsername.trim() && adminPassword
+  const message = errorMessage || noticeMessage
 
   return (
-    <section className="portal-login">
-      <header className="portal-brand">
-        <Link className="portal-home-link" to="/" aria-label="챗봇 홈으로 이동">
+    <section className="login-page">
+      <main className="login-box">
+        <Link className="login-brand" to="/" aria-label="챗봇 홈으로 이동">
           <img src={inqLogoUrl} alt="InQ" />
         </Link>
-      </header>
+        <h1>로그인</h1>
 
-      <main className="portal-card">
-        <section className="portal-login-panel" aria-label="로그인">
-          <div className="portal-tabs" role="tablist" aria-label="로그인 유형">
+        <div className="login-types" role="tablist" aria-label="로그인 유형">
+          {LOGIN_TYPES.map((type) => (
             <button
+              key={type.id}
               type="button"
               role="tab"
-              aria-selected={loginType === 'student'}
-              className={loginType === 'student' ? 'portal-tab portal-tab--active' : 'portal-tab'}
-              onClick={() => switchLoginType('student')}
+              aria-selected={loginType === type.id}
+              className={loginType === type.id ? 'login-type login-type--active' : 'login-type'}
+              onClick={() => switchLoginType(type.id)}
             >
-              아이디 로그인
+              {type.label}
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={loginType === 'admin'}
-              className={loginType === 'admin' ? 'portal-tab portal-tab--active' : 'portal-tab'}
-              onClick={() => switchLoginType('admin')}
-            >
-              관리자 로그인
-            </button>
-          </div>
+          ))}
+        </div>
 
-          <form className="portal-form" onSubmit={handleSubmit}>
-            <p>
-              {loginType === 'student'
-                ? '본인의 학번과 비밀번호를 입력하세요.'
-                : '관리자 계정으로 문서 관리 화면에 접속합니다.'}
+        <form className="login-form" onSubmit={handleSubmit} aria-describedby={message ? messageId : undefined}>
+          <label htmlFor={identifierId}>{activeType.identifierLabel}</label>
+          <input
+            id={identifierId}
+            value={isStudent ? studentId : adminUsername}
+            onChange={(event) => (isStudent ? setStudentId(event.target.value) : setAdminUsername(event.target.value))}
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={isSubmitting}
+          />
+          <label htmlFor={passwordId}>비밀번호</label>
+          <input
+            id={passwordId}
+            type="password"
+            value={isStudent ? studentPassword : adminPassword}
+            onChange={(event) =>
+              isStudent ? setStudentPassword(event.target.value) : setAdminPassword(event.target.value)
+            }
+            autoComplete="current-password"
+            disabled={isSubmitting}
+          />
+
+          {message && (
+            <p
+              id={messageId}
+              className={errorMessage ? 'login-message login-message--error' : 'login-message'}
+              role={errorMessage ? 'alert' : 'status'}
+            >
+              {message}
             </p>
+          )}
 
-            <div className="portal-fields">
-              <input
-                value={loginType === 'student' ? studentId : adminUsername}
-                onChange={(event) => (
-                  loginType === 'student'
-                    ? setStudentId(event.target.value)
-                    : setAdminUsername(event.target.value)
-                )}
-                placeholder={loginType === 'student' ? '학번' : '관리자 아이디'}
-                autoComplete="username"
-                disabled={isSubmitting}
-              />
-              <input
-                type="password"
-                value={loginType === 'student' ? studentPassword : adminPassword}
-                onChange={(event) => (
-                  loginType === 'student'
-                    ? setStudentPassword(event.target.value)
-                    : setAdminPassword(event.target.value)
-                )}
-                placeholder="비밀번호"
-                autoComplete="current-password"
-                disabled={isSubmitting}
-              />
-              <button type="submit" disabled={!canSubmit || isSubmitting}>
-                {isSubmitting ? '확인 중' : '로그인'}
-              </button>
-            </div>
+          <button type="submit" className="login-submit" disabled={!canSubmit || isSubmitting}>
+            {isSubmitting ? '확인 중' : '로그인'}
+          </button>
+        </form>
 
-            <div className="portal-options">
-              <label>
-                <input type="checkbox" />
-                아이디 저장
-              </label>
-              <span>아이디찾기 ㅣ 비밀번호재설정</span>
-            </div>
-
-            {noticeMessage && <p className="portal-message">{noticeMessage}</p>}
-            {errorMessage && <p className="portal-message portal-message--error">{errorMessage}</p>}
-          </form>
-        </section>
-
-        <aside className="portal-notice" aria-label="시스템 공지">
-          <h2>시스템공지</h2>
-          <ul>
-            <li>학교 홈페이지 안내 챗봇은 비로그인으로 이용할 수 있습니다.</li>
-            <li>관리자 로그인은 문서 업로드와 시스템 설정에만 사용합니다.</li>
-          </ul>
-        </aside>
+        <p className="login-hint">챗봇은 로그인 없이 쓸 수 있어요.</p>
+        <Link className="login-back" to="/">
+          챗봇으로 돌아가기
+        </Link>
       </main>
-
-      <nav className="portal-shortcuts" aria-label="바로가기">
-        <a href="https://www.inhatc.ac.kr" target="_blank" rel="noreferrer">대표홈페이지</a>
-        <a href="https://cyber.inhatc.ac.kr" target="_blank" rel="noreferrer">이러닝</a>
-        <a href="https://www.inhatc.ac.kr" target="_blank" rel="noreferrer">증명발급</a>
-        <a href="https://www.inhatc.ac.kr" target="_blank" rel="noreferrer">일자리</a>
-      </nav>
     </section>
   )
 }
