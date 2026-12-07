@@ -105,6 +105,7 @@ function DevInfoContent({ info }) {
         <p className="dev-info__raw">{info.rawAnswer || '저장된 답이 없어요.'}</p>
         <p className="dev-info__note">
           {cited.size > 0 ? `지운 출처 번호 ${[...cited].join(', ')}` : '지운 출처 번호 없음'}
+          {info.pointerWithoutTable ? ', 붙일 표가 없어 표 안내를 거절 문장으로 바꿈' : ''}
           {info.guidanceAttached ? ', 정해 둔 안내 붙임' : ''}
         </p>
         <TableLookups lookups={info.tables} />

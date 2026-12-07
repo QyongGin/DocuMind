@@ -34,7 +34,7 @@ class ScreenAnswerMakerTest {
 
     private final DocumentRepository documentRepository = mock(DocumentRepository.class);
     private final ScreenAnswerMaker maker = new ScreenAnswerMaker(documentRepository, REFUSAL,
-            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl());
+            GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), POINTER);
 
     @Test
     @DisplayName("답이 있을 때: 출처 번호를 지우고 그 근거로 참고한 문서를 만든다")
@@ -418,6 +418,86 @@ class ScreenAnswerMakerTest {
 
     private static AnswerTable table(Long documentId) {
         return new AnswerTable(documentId, 1, "표", "문서", 2026, "raw", List.of(), List.of(), List.of(), null, List.of());
+    }
+
+    @Test
+    @DisplayName("표 안내 + 붙일 표 있음: 표 안내 문장과 표를 그대로 보인다")
+    void pointerWithTableStays() {
+        given(post(1L, "2027학년도 모집요강"));
+
+        ScreenAnswer screen = maker.make(POINTER + "\n\n[출처 1]", List.of(tableSource(1L, 7)));
+
+        assertEquals(POINTER, screen.text());
+        assertEquals(List.of(new TableRef(1L, 7)), screen.tableRefs());
+        assertEquals(1, screen.references().size());
+        assertNull(screen.guidance());
+        assertFalse(screen.pointerWithoutTable());
+    }
+
+    @Test
+    @DisplayName("표 안내 + 붙일 표 없음: 글 블록 인용, 출처 번호 없음, 범위 밖 번호, 표 번호 칸 없음이면 거절 문장만 있는 답으로 바꾼다")
+    void pointerWithoutTableBecomesRefusal() {
+        given(post(1L, "휴학 안내"), post(2L, "2027학년도 모집요강"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L), tableSource(2L, 7));
+
+        for (ScreenAnswer screen : List.of(
+                maker.make(POINTER + "\n\n[출처 1]", sources),
+                maker.make(POINTER, sources),
+                maker.make(POINTER + "\n\n[출처 9]", sources),
+                maker.make(POINTER + "\n\n[출처 2]", sources(1L, 2L)),
+                maker.make("2027학년도 경쟁률은 아래  표에서 확인하세요 문의는 입학팀(02-000-0002)으로 하시면 됩니다. [출처 1]", sources),
+                maker.make("확인한 행:\n- 가나학과: 40명\n결론: 아래 표에서 확인하세요.\n\n[출처 1]", sources))) {
+            assertEquals(REFUSAL, screen.text());
+            assertEquals(GUIDANCE, screen.guidance());
+            assertEquals(List.of(), screen.references());
+            assertEquals(List.of(), screen.tableRefs());
+            assertEquals(List.of(), screen.citedDocumentIds());
+            assertTrue(screen.refusedOnly());
+            assertTrue(screen.pointerWithoutTable());
+        }
+    }
+
+    @Test
+    @DisplayName("표 안내 + 붙일 표 없음: 표 안내 문장 설정이 비어 있으면 바꾸지 않는다")
+    void pointerWithoutTableKeptWhenSettingBlank() {
+        given(post(1L, "휴학 안내"));
+        ScreenAnswerMaker withoutPointer = new ScreenAnswerMaker(documentRepository, REFUSAL,
+                GUIDANCE.retryHint(), GUIDANCE.contactLabel(), GUIDANCE.contactUrl(), " ");
+
+        ScreenAnswer screen = withoutPointer.make(POINTER + "\n\n[출처 1]", List.of(tableSource(1L)));
+
+        assertEquals(POINTER, screen.text());
+        assertNull(screen.guidance());
+        assertFalse(screen.pointerWithoutTable());
+    }
+
+    @Test
+    @DisplayName("글 답: 표 안내 문장이 없으면 표가 없어도 그대로 보인다")
+    void textAnswerStays() {
+        given(post(1L, "휴학 안내"));
+        List<Map<String, Object>> sources = List.of(tableSource(1L));
+
+        for (String answer : List.of("휴학 신청은 8월 29일까지입니다.", "모집 인원은 표에서 확인할 수 있습니다.")) {
+            ScreenAnswer screen = maker.make(answer + " [출처 1]", sources);
+            assertEquals(answer, screen.text());
+            assertEquals(1, screen.references().size());
+            assertNull(screen.guidance());
+            assertFalse(screen.pointerWithoutTable());
+        }
+    }
+
+    @Test
+    @DisplayName("원래 거절: 거절 문장만 있는 답은 전과 같고 표 안내를 바꾼 답으로 세지 않는다")
+    void refusalStays() {
+        given(post(1L, "휴학 안내"));
+
+        ScreenAnswer screen = maker.make(REFUSAL + "\n\n[출처 1]", List.of(tableSource(1L)));
+
+        assertEquals(REFUSAL, screen.text());
+        assertEquals(GUIDANCE, screen.guidance());
+        assertEquals(List.of(), screen.references());
+        assertTrue(screen.refusedOnly());
+        assertFalse(screen.pointerWithoutTable());
     }
 
     private static Document post(Long id, String title) {

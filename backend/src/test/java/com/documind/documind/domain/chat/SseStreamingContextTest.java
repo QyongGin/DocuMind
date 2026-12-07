@@ -384,6 +384,30 @@ class SseStreamingContextTest {
     }
 
     @Test
+    @DisplayName("붙일 표가 없는 표 안내 답: 흐른 표 안내 문장을 done 이벤트의 거절 문장과 정해 둔 안내로 바꾸고 못 답한 질문으로 저장한다")
+    void onToken_pointerWithoutTable_replacedByRefusalInDone() throws Exception {
+        SseStreamingContext context = createContext();
+        String raw = "아래 표에서 확인하세요.\n\n[출처 1]";
+
+        context.onToken("{\"token\":\"아래 표에서 확인하세요.\"}");
+        context.onToken("{\"done\":true,\"answer\":\"아래 표에서 확인하세요.\\n\\n[출처 1]\","
+                + "\"sources\":[{\"document_id\":\"5\",\"table_numbers\":[]}]}");
+
+        verify(persistenceService).completeMessage(eq(MESSAGE_ID), eq(SESSION_ID), eq("학교 홈페이지 안내에서 찾지 못했습니다."),
+                eq(raw), any(), eq(true));
+        verify(fastApiClient, never()).getDocumentTable(any(), anyInt());
+        ArgumentCaptor<SseEmitter.SseEventBuilder> sent = ArgumentCaptor.forClass(SseEmitter.SseEventBuilder.class);
+        verify(emitter, times(2)).send(sent.capture());
+        assertTrue(dataOf(sent.getAllValues().get(0)).contains("아래 표에서 확인하세요."));
+        JsonNode done = objectMapper.readTree(dataOf(sent.getAllValues().get(1)).replaceFirst("^data:", "").strip());
+        assertEquals("학교 홈페이지 안내에서 찾지 못했습니다.", done.get("answer").asText());
+        assertEquals("교내 전화번호 안내", done.at("/guidance/contactLabel").asText());
+        assertEquals(0, done.get("references").size());
+        assertEquals(0, done.get("tables").size());
+        verify(emitter).complete();
+    }
+
+    @Test
     @DisplayName("다른 해 판: 질문에 적힌 해의 표를 done 이벤트에 담고 참고한 문서도 그 판의 문서로 맞춘다")
     void onToken_withEdition_usesQuestionYearAndMatchesReferences() throws Exception {
         Document current = givenTableDocument();
@@ -488,7 +512,8 @@ class SseStreamingContextTest {
                 persistenceService,
                 sourceDocumentMetadataEnricher,
                 new ScreenAnswerMaker(documentRepository, "학교 홈페이지 안내에서 찾지 못했습니다.",
-                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone"),
+                        "학과, 학년도, 학기를 넣어 다시 질문하기", "교내 전화번호 안내", "https://www.ganada.ac.kr/phone",
+                        "아래 표에서 확인하세요."),
                 answerTableLoader
         );
     }
