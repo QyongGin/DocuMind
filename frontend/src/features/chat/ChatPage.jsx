@@ -814,7 +814,7 @@ function ChatPage() {
 
                 {isAdmin && messageId && !isStreaming && <DevInfoPanel key={messageId} messageId={messageId} />}
 
-                {answer && !isStreaming && !errorMessage && (
+                {answer && messageId && !isStreaming && !errorMessage && (
                 <div className="feedback-bar" role="group" aria-label="답변 피드백">
                   <button
                     type="button"
