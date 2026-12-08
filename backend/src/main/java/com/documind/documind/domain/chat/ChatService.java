@@ -94,6 +94,13 @@ public class ChatService {
             log.info("붙일 표가 없는 표 안내 답을 거절 문장으로 바꿈. messageId={}", message.getId());
         }
 
+        // 출력 상한에 걸려 끊긴 답은 표시해 둔다(#404). 아래 세션 시각 갱신이 영속성 컨텍스트를 비우므로 그 전에 표시한다
+        if (fastApiResponse.getTrace() != null
+                && GenerationEnd.truncated(objectMapper.valueToTree(fastApiResponse.getTrace()))) {
+            log.info("출력 상한에 걸려 끊긴 답. messageId={}", message.getId());
+            message.markTruncated();
+        }
+
         // 6. 세션의 마지막 활동 시각 갱신. 사이드바 목록의 최신 활동 순 정렬에 사용
         chatSessionRepository.updateUpdatedAt(session.getId(), LocalDateTime.now());
 
@@ -353,9 +360,9 @@ public class ChatService {
     }
 
     /**
-     * 관리자 '확인할 질문' 목록(거절 문장만 나간 답과 싫어요를 받은 답의 질문)을 최근 것부터 한 쪽씩 조회한다(ADR-0052 결정 5).
+     * 관리자 '확인할 질문' 목록(거절 문장만 나간 답, 싫어요를 받은 답, 끊긴 답의 질문)을 최근 것부터 한 쪽씩 조회한다(ADR-0052 결정 5).
      *
-     * @param reason 거를 까닭. all은 둘 다, refused는 거절만, disliked는 싫어요만
+     * @param reason 거를 까닭. all은 모두, refused는 거절만, disliked는 싫어요만, truncated는 끊긴 답만
      * @param page   쪽 번호(0부터)
      * @param size   쪽 크기
      * @return 질문, 질문 시각, 까닭, 개발자 정보를 열 답 ID
@@ -363,9 +370,9 @@ public class ChatService {
     @Transactional(readOnly = true)
     public UnansweredQuestionsResponse getUnansweredQuestions(String reason, int page, int size) {
         Page<ChatMessage> messages = chatMessageRepository.findToCheck(
-                !"disliked".equals(reason), !"refused".equals(reason), DISLIKE_SCORE,
+                wants(reason, "refused"), wants(reason, "disliked"), wants(reason, "truncated"), DISLIKE_SCORE,
                 PageRequest.of(page, size, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
-        // 이 쪽의 답 가운데 싫어요를 받은 답. 거절이면서 싫어요도 받은 답은 까닭이 둘이다
+        // 이 쪽의 답 가운데 싫어요를 받은 답. 거절이면서 싫어요도 받은 답처럼 까닭이 여럿일 수 있다
         Set<Long> dislikedIds = chatFeedbackRepository
                 .findByChatMessageIdIn(messages.stream().map(ChatMessage::getId).toList()).stream()
                 .filter(feedback -> DISLIKE_SCORE.equals(feedback.getScore()))
@@ -374,9 +381,14 @@ public class ChatService {
         List<UnansweredQuestionsResponse.Item> items = messages.stream()
                 .map(message -> new UnansweredQuestionsResponse.Item(
                         message.getId(), message.getQuestion(), message.getCreatedAt(),
-                        message.isRefused(), dislikedIds.contains(message.getId())))
+                        message.isRefused(), dislikedIds.contains(message.getId()), message.isTruncated()))
                 .toList();
         return new UnansweredQuestionsResponse(items, messages.getTotalElements(), page, size);
+    }
+
+    // 거를 까닭이 all이거나 그 까닭이면 그 까닭의 답을 목록에 넣는다
+    private static boolean wants(String reason, String kind) {
+        return "all".equals(reason) || kind.equals(reason);
     }
 
     // 원문 칸이 생기기 전 메시지와 중단된 답은 저장한 답을 원문으로 쓴다

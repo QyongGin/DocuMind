@@ -21,7 +21,9 @@ public record UnansweredQuestionsResponse(List<Item> items, long total, int page
      * @param askedAt   질문 시각
      * @param refused   거절 문장만 나간 답인지
      * @param disliked  싫어요를 받은 답인지
+     * @param truncated 모델 출력 상한에 걸려 끊긴 답인지
      */
-    public record Item(Long messageId, String question, LocalDateTime askedAt, boolean refused, boolean disliked) {
+    public record Item(Long messageId, String question, LocalDateTime askedAt, boolean refused, boolean disliked,
+                       boolean truncated) {
     }
 }

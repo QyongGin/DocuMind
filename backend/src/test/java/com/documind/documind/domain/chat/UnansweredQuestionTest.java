@@ -18,6 +18,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
@@ -137,6 +138,27 @@ class UnansweredQuestionTest {
     }
 
     @Test
+    @DisplayName("확인할 질문 - 출력 상한에 걸려 끊긴 답을 넣고 truncated로 거르며, 제대로 끝난 답은 넣지 않는다")
+    void unanswered_includesAnswersCutAtOutputCap() throws Exception {
+        ask("가나대학 편입 절차를 알려 주세요", "편입은 원서 접수 뒤 서류를", "length");
+        ask("가나대학 도서관 이용 시간은요?", "평일 9시부터 21시까지입니다.", "stop");
+
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").header("Authorization", adminBearer()))
+                .andExpect(jsonPath("$.data.total", is(3)))
+                .andExpect(jsonPath("$.data.items[0].question", is("가나대학 편입 절차를 알려 주세요")))
+                .andExpect(jsonPath("$.data.items[0].truncated", is(true)))
+                .andExpect(jsonPath("$.data.items[0].refused", is(false)))
+                .andExpect(jsonPath("$.data.items[1].truncated", is(false)));
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").param("reason", "truncated")
+                        .header("Authorization", adminBearer()))
+                .andExpect(jsonPath("$.data.total", is(1)))
+                .andExpect(jsonPath("$.data.items[0].question", is("가나대학 편입 절차를 알려 주세요")));
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").param("reason", "refused")
+                        .header("Authorization", adminBearer()))
+                .andExpect(jsonPath("$.data.total", is(2)));
+    }
+
+    @Test
     @DisplayName("못 답한 질문 - USER 권한은 403, 쪽 크기가 범위 밖이면 400을 반환한다")
     void unanswered_rejectsUserRoleAndInvalidSize() throws Exception {
         mockMvc.perform(get("/api/admin/chat-messages/unanswered")
@@ -148,7 +170,16 @@ class UnansweredQuestionTest {
     }
 
     private void ask(String question, String answer) {
+        ask(question, answer, null);
+    }
+
+    // doneReason이 있으면 AI 서버 처리 기록에 생성 종료 이유를 싣는다
+    private void ask(String question, String answer, String doneReason) {
         FastApiQueryResponse aiResponse = new FastApiQueryResponse();
+        if (doneReason != null) {
+            ReflectionTestUtils.setField(aiResponse, "trace",
+                    Map.of("prompt", "가나대학 프롬프트", "generation", Map.of("done_reason", doneReason)));
+        }
         ReflectionTestUtils.setField(aiResponse, "answer", answer);
         ReflectionTestUtils.setField(aiResponse, "sources", List.of());
         when(fastApiClient.query(eq(question), anyInt(), anyString())).thenReturn(aiResponse);

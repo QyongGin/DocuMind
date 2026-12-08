@@ -15,21 +15,25 @@ import java.util.Optional;
 public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> {
 
     /**
-     * 관리자 '확인할 질문' 목록(ADR-0052 결정 5): 거절 문장만 나간 답과 싫어요를 받은 답을 한 쪽씩 조회한다.
+     * 관리자 '확인할 질문' 목록(ADR-0052 결정 5): 거절 문장만 나간 답, 싫어요를 받은 답, 끊긴 답을 한 쪽씩 조회한다.
      *
-     * @param refused  거절 문장만 나간 답을 넣을지
-     * @param disliked 싫어요를 받은 답을 넣을지
+     * @param refused   거절 문장만 나간 답을 넣을지
+     * @param disliked  싫어요를 받은 답을 넣을지
+     * @param truncated 모델 출력 상한에 걸려 끊긴 답을 넣을지(#404)
      * @param dislike  싫어요 점수 값
      * @param pageable 쪽과 정렬
      * @return 조건에 맞는 답
      */
     @Query(value = "SELECT m FROM ChatMessage m WHERE (:refused = true AND m.refused = true) "
+            + "OR (:truncated = true AND m.truncated = true) "
             + "OR (:disliked = true AND EXISTS "
             + "(SELECT f FROM ChatFeedback f WHERE f.chatMessage = m AND f.score = :dislike))",
             countQuery = "SELECT COUNT(m) FROM ChatMessage m WHERE (:refused = true AND m.refused = true) "
+                    + "OR (:truncated = true AND m.truncated = true) "
                     + "OR (:disliked = true AND EXISTS "
                     + "(SELECT f FROM ChatFeedback f WHERE f.chatMessage = m AND f.score = :dislike))")
     Page<ChatMessage> findToCheck(@Param("refused") boolean refused, @Param("disliked") boolean disliked,
+                                  @Param("truncated") boolean truncated,
                                   @Param("dislike") Byte dislike, Pageable pageable);
 
     /** 특정 세션에 속한 메시지를 시간순으로 조회한다. 세션 상세 조회 시 대화 흐름 재현에 사용한다. */
