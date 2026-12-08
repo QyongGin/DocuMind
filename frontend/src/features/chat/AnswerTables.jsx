@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { env } from '../../config/env.js'
 import { editionKey } from '../../utils/tableEditions.js'
 import { parseTable } from '../../utils/tableLines.js'
@@ -40,6 +40,20 @@ function AnswerTable({ table, editions, onSelectEdition }) {
   const lastRequestRef = useRef(0)
   const titleId = useId()
   const bodyId = useId()
+  // 표가 화면보다 넓어 오른쪽으로 더 밀 수 있는지. 밀 수 있으면 오른쪽 끝을 흐리게 보인다
+  const scrollRef = useRef(null)
+  const [canScrollMore, setCanScrollMore] = useState(false)
+  const updateCanScrollMore = () => {
+    const element = scrollRef.current
+    if (!element) return
+    setCanScrollMore(element.scrollLeft + element.clientWidth < element.scrollWidth - 1)
+  }
+
+  useEffect(() => {
+    updateCanScrollMore()
+    window.addEventListener('resize', updateCanScrollMore)
+    return () => window.removeEventListener('resize', updateCanScrollMore)
+  }, [table, isExpanded])
   const { headerRows, bodyRows } = parseTable(table)
   if (headerRows.length + bodyRows.length === 0) return null
 
@@ -85,7 +99,15 @@ function AnswerTable({ table, editions, onSelectEdition }) {
           {error}
         </p>
       )}
-      <div id={bodyId} className="answer-table__scroll" role="region" aria-labelledby={titleId} tabIndex={0}>
+      <div
+        id={bodyId}
+        ref={scrollRef}
+        className={canScrollMore ? 'answer-table__scroll answer-table__scroll--more' : 'answer-table__scroll'}
+        role="region"
+        aria-labelledby={titleId}
+        tabIndex={0}
+        onScroll={updateCanScrollMore}
+      >
         <table>
           {headerRows.length > 0 && (
             <thead>

@@ -1,0 +1,20 @@
+/* 화면 공통 색과 글꼴. 새로 쓰는 화면 스타일은 여기 변수만 쓴다(강조색은 파랑 하나, 밝은 화면만). */
+:root {
+  --ui-blue: #3182f6;
+  --ui-blue-strong: #1b64da;
+  --ui-blue-soft: #e8f3ff;
+  --ui-ink: #191f28;
+  --ui-sub: #4e5968;
+  --ui-mute: #6b7684;
+  --ui-faint: #b0b8c1;
+  --ui-g1: #f9fafb;
+  --ui-g2: #f2f4f6;
+  --ui-g3: #e5e8eb;
+  --ui-danger: #e42939;
+  --ui-danger-soft: #ffeeee;
+  --ui-warn: #b25e09;
+  --ui-warn-soft: #fff4e0;
+  --ui-font: 'Apple SD Gothic Neo', Pretendard, 'Noto Sans KR', system-ui, sans-serif;
+  --ui-scrim: rgba(25, 31, 40, 0.45);
+  --ui-shadow-float: 0 8px 28px rgba(25, 31, 40, 0.14);
+}
