@@ -188,6 +188,7 @@ class SseStreamingContext {
         if (screenAnswer.pointerWithoutTable()) {
             log.info("붙일 표가 없는 표 안내 답을 거절 문장으로 바꿈. messageId={}", messageId);
         }
+        markTruncated(node.get("trace"));
         saveTrace(node.get("trace"));
         // 확인 줄로 시작했는데 결론 줄머리가 오지 않은 답은 붙잡아 둔 원문을 끝에 흘린다. 화면은 곧 done의 답으로 바뀐다
         sendVisible(citationFilter.accept(workingLineFilter.flush()));
@@ -216,6 +217,19 @@ class SseStreamingContext {
     private boolean isNormallyCompleted() {
         synchronized (persistenceLock) {
             return normallyCompleted;
+        }
+    }
+
+    // 출력 상한에 걸려 끊긴 답은 표시해 둔다(#404). 실패해도 사용자에게 가는 답에는 영향을 주지 않는다
+    private void markTruncated(JsonNode trace) {
+        if (!GenerationEnd.truncated(trace)) {
+            return;
+        }
+        log.info("출력 상한에 걸려 끊긴 답. messageId={}", messageId);
+        try {
+            persistenceService.markTruncated(messageId);
+        } catch (Exception e) {
+            log.warn("끊긴 답 표시 실패. messageId={}", messageId, e);
         }
     }
 

@@ -19,6 +19,16 @@ public class ChatStreamPersistenceService {
     private final ChatMessageTraceRepository chatMessageTraceRepository;
 
     /**
+     * 모델 출력 상한에 걸려 끊긴 답으로 표시한다(#404).
+     *
+     * @param messageId 표시할 메시지 ID
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markTruncated(Long messageId) {
+        chatMessageRepository.findById(messageId).ifPresent(ChatMessage::markTruncated);
+    }
+
+    /**
      * 스트리밍 정상 완료 시 답변과 출처를 저장하고 세션의 마지막 활동 시각을 갱신한다.
      *
      * @param messageId 저장할 메시지 ID

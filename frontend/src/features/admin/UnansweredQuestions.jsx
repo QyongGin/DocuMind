@@ -2,18 +2,19 @@ import { useEffect, useState } from 'react'
 import { getUnansweredQuestions } from '../../services/chatAdminApi.js'
 import { DevInfoPanel } from '../chat/DevInfoPanel.jsx'
 
-// 관리자 '확인할 질문'(ADR-0052 결정 5): 거절 문장만 나간 답과 싫어요를 받은 답의 질문을 최근 것부터 보이고,
+// 관리자 '확인할 질문'(ADR-0052 결정 5): 거절 문장만 나간 답, 싫어요를 받은 답, 끊긴 답의 질문을 최근 것부터 보이고,
 // 질문마다 까닭과 개발자 정보를 보인다
 const PAGE_SIZE = 20
 const REASON_FILTERS = [
   { id: 'all', label: '전체' },
   { id: 'refused', label: '거절' },
   { id: 'disliked', label: '싫어요' },
+  { id: 'truncated', label: '끊김' },
 ]
 
-// 한 답이 거절이면서 싫어요도 받았으면 둘 다 보인다
+// 한 답에 까닭이 여럿이면 모두 보인다
 function reasonLabels(item) {
-  return [item.refused && '거절', item.disliked && '싫어요'].filter(Boolean)
+  return [item.refused && '거절', item.disliked && '싫어요', item.truncated && '끊김'].filter(Boolean)
 }
 
 function formatAskedAt(value) {

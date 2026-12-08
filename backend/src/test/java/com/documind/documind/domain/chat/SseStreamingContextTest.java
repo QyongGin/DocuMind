@@ -287,6 +287,25 @@ class SseStreamingContextTest {
     }
 
     @Test
+    @DisplayName("출력 상한에 걸린 답(done_reason=length)만 끊긴 답으로 표시함")
+    void onToken_marksAnswerCutAtOutputCap() throws Exception {
+        createContext().onToken("{\"done\":true,\"answer\":\"편입은 원서 접수 뒤 서류를\",\"sources\":[],"
+                + "\"trace\":{\"prompt\":\"P\",\"generation\":{\"done_reason\":\"length\",\"eval_count\":512}}}");
+        verify(persistenceService).markTruncated(MESSAGE_ID);
+    }
+
+    @Test
+    @DisplayName("제대로 끝난 답(done_reason=stop)과 종료 이유가 없는 답은 끊긴 답으로 표시하지 않음")
+    void onToken_doesNotMarkFinishedAnswer() throws Exception {
+        createContext().onToken("{\"done\":true,\"answer\":\"평일 9시부터입니다.\",\"sources\":[],"
+                + "\"trace\":{\"prompt\":\"P\",\"generation\":{\"done_reason\":\"stop\"}}}");
+        createContext().onToken("{\"done\":true,\"answer\":\"평일 9시부터입니다.\",\"sources\":[],"
+                + "\"trace\":{\"prompt\":\"P\"}}");
+        createContext().onToken("{\"done\":true,\"answer\":\"평일 9시부터입니다.\",\"sources\":[]}");
+        verify(persistenceService, never()).markTruncated(any());
+    }
+
+    @Test
     @DisplayName("처리 기록 저장이 실패해도 done 이벤트를 보내고 스트림을 정상 종료함")
     void onToken_whenTraceSaveFails_stillCompletesStream() throws Exception {
         SseStreamingContext context = createContext();

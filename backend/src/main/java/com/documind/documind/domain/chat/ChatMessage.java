@@ -46,6 +46,10 @@ public class ChatMessage {
     @Column(nullable = false)
     private boolean refused;
 
+    // 모델 출력 상한에 걸려 끊긴 답인지. 관리자 '확인할 질문' 목록에 쓴다(#404)
+    @Column(nullable = false)
+    private boolean truncated;
+
     // NOT NULL, updatable=false: 최초 저장 후 변경 불가
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -93,5 +97,10 @@ public class ChatMessage {
     public void complete(String answer, String rawAnswer, String sourceDocs, boolean refused) {
         complete(answer, rawAnswer, sourceDocs);
         this.refused = refused;
+    }
+
+    /** 모델 출력 상한에 걸려 끊긴 답으로 표시한다(#404). */
+    public void markTruncated() {
+        this.truncated = true;
     }
 }

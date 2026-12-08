@@ -10,6 +10,8 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.language_models.llms import BaseLLM
+from langchain_core.outputs import Generation, GenerationChunk, LLMResult
 
 import main
 
@@ -57,10 +59,36 @@ class FakeLLM:
         self.prompts.append(prompt)
         return "".join(self.pieces)
 
-    async def astream(self, prompt):
+    async def agenerate(self, prompts):
+        self.prompts.append(prompts[0])
+        return LLMResult(generations=[[Generation(text="".join(self.pieces))]])
+
+    async def astream(self, prompt, **options):
         self.prompts.append(prompt)
         for piece in self.pieces:
             yield piece
+
+
+class EndingLLM(BaseLLM):
+    """실제 LangChain 호출 경로를 타는 가짜 모델: 마지막 응답에 Ollama처럼 종료 이유와 토큰 수를 싣는다."""
+    pieces: list[str] = ["가나대학 전형료는 ", "30,000원"]
+    done_reason: str = "length"
+
+    @property
+    def _llm_type(self) -> str:
+        return "ending"
+
+    def _last_info(self) -> dict:
+        return {"done": True, "done_reason": self.done_reason, "eval_count": 512, "prompt_eval_count": 4000,
+                "total_duration": 1}
+
+    def _generate(self, prompts, stop=None, run_manager=None, **kwargs):
+        return LLMResult(generations=[[Generation(text="".join(self.pieces), generation_info=self._last_info())]])
+
+    async def _astream(self, prompt, stop=None, run_manager=None, **kwargs):
+        for index, piece in enumerate(self.pieces):
+            last = index == len(self.pieces) - 1
+            yield GenerationChunk(text=piece, generation_info=self._last_info() if last else {})
 
 
 def stream_events(body: str) -> list[dict]:
@@ -150,3 +178,25 @@ def test_trace_without_documents_has_no_prompt(no_documents, monkeypatch):
     assert len(events) == 1 and events[0]["answer"] == "관련 내용을 문서에서 찾을 수 없습니다."
     trace = events[0]["trace"]
     assert trace["prompt"] is None and trace["candidates"] == [] and trace["seconds"]["total"] >= 0
+
+
+def test_trace_carries_generation_end_reason(retrieval, monkeypatch):
+    # 출력 상한에 걸린 답(done_reason=length)은 처리 기록에 종료 이유와 토큰 수가 남는다(#404)
+    monkeypatch.setattr(main, "llm", EndingLLM())
+    client = TestClient(main.app)
+    expected = {"done_reason": "length", "eval_count": 512, "prompt_eval_count": 4000}
+
+    traced = client.post("/query", json={"question": QUESTION, "include_trace": True}).json()
+    events = stream_events(client.post("/query/stream", json={"question": QUESTION, "include_trace": True}).text)
+
+    assert traced["trace"]["generation"] == expected and "eval_trace" not in traced
+    assert "".join(event["token"] for event in events[:-1]) == traced["answer"]
+    assert events[-1]["trace"]["generation"] == expected
+
+
+def test_trace_has_no_generation_without_answer(no_documents, monkeypatch):
+    monkeypatch.setattr(main, "llm", EndingLLM())
+
+    traced = TestClient(main.app).post("/query", json={"question": QUESTION, "include_trace": True}).json()
+
+    assert "generation" not in traced["trace"]
