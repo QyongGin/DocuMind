@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { getChatDevInfo } from '../../services/chatAdminApi.js'
+import { generationNote } from './generationNote.js'
 
 // 관리자 개발자 모드(ADR-0050 결정 6, ADR-0052, docs/project/챗봇-답변-형식.md §4).
 // 열 때 관리자 API에서 답 하나의 원문 답, 화면 처리 내역, 근거 후보와 검색 점수, 단계별 걸린 시간, 프롬프트를 받아 온다
@@ -138,6 +139,7 @@ function DevInfoContent({ info }) {
             <p className="dev-info__note">
               모델 {trace.model?.llm_model ?? '알 수 없음'}, 재순위 {trace.rerank?.used ? '씀' : '안 씀'}
             </p>
+            {generationNote(trace) && <p className="dev-info__note">{generationNote(trace)}</p>}
           </section>
           <section className="dev-info__block">
             <h3>프롬프트</h3>
