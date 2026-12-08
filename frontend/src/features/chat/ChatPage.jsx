@@ -19,7 +19,7 @@ const COMPOSER_MAX_HEIGHT = 136
 // 이 폭부터 대화 목록을 화면 옆에 둔다. 더 좁으면 대화 위에 덮어 연다(chat.css의 같은 값과 맞춘다)
 const WIDE_LAYOUT_QUERY = '(min-width: 834px)'
 // 첫 화면에서 누르면 바로 묻는 예시 질문
-const EXAMPLE_QUESTIONS = ['휴학 신청 기간이 언제예요?', '장학금은 어떻게 신청해요?', '등록금 납부 기간을 알려 주세요']
+const EXAMPLE_QUESTIONS = ['휴학 신청 기간이 언제예요?', '등록금이 얼마예요?', '재학증명서는 어디서 발급해요?']
 
 function isWideLayout() {
   return typeof window === 'undefined' ? true : window.matchMedia(WIDE_LAYOUT_QUERY).matches
