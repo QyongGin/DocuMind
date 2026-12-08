@@ -14,8 +14,23 @@ import java.util.Optional;
 /** chat_messages 테이블 CRUD를 담당하는 JPA Repository */
 public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> {
 
-    /** 거절 문장만 나간 답을 한 쪽씩 조회한다. 관리자 '못 답한 질문' 목록에 사용한다(ADR-0052 결정 5). */
-    Page<ChatMessage> findByRefusedTrue(Pageable pageable);
+    /**
+     * 관리자 '확인할 질문' 목록(ADR-0052 결정 5): 거절 문장만 나간 답과 싫어요를 받은 답을 한 쪽씩 조회한다.
+     *
+     * @param refused  거절 문장만 나간 답을 넣을지
+     * @param disliked 싫어요를 받은 답을 넣을지
+     * @param dislike  싫어요 점수 값
+     * @param pageable 쪽과 정렬
+     * @return 조건에 맞는 답
+     */
+    @Query(value = "SELECT m FROM ChatMessage m WHERE (:refused = true AND m.refused = true) "
+            + "OR (:disliked = true AND EXISTS "
+            + "(SELECT f FROM ChatFeedback f WHERE f.chatMessage = m AND f.score = :dislike))",
+            countQuery = "SELECT COUNT(m) FROM ChatMessage m WHERE (:refused = true AND m.refused = true) "
+                    + "OR (:disliked = true AND EXISTS "
+                    + "(SELECT f FROM ChatFeedback f WHERE f.chatMessage = m AND f.score = :dislike))")
+    Page<ChatMessage> findToCheck(@Param("refused") boolean refused, @Param("disliked") boolean disliked,
+                                  @Param("dislike") Byte dislike, Pageable pageable);
 
     /** 특정 세션에 속한 메시지를 시간순으로 조회한다. 세션 상세 조회 시 대화 흐름 재현에 사용한다. */
     List<ChatMessage> findByChatSessionIdOrderByCreatedAtAsc(Long sessionId);

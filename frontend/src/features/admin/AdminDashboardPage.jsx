@@ -114,7 +114,7 @@ function AdminDashboardPage() {
     negativeCount: 0,
     positiveRate: 0,
   })
-  // 대시보드 「할 일」에 보일 못 답한 질문 수. 조회에 실패하면 null로 두고 그 줄을 보이지 않는다
+  // 대시보드 「할 일」에 보일 확인할 질문 수(거절 문장만 나간 답과 싫어요를 받은 답). 조회에 실패하면 null로 두고 그 줄을 보이지 않는다
   const [unansweredTotal, setUnansweredTotal] = useState(null)
   const [selectedCategory, setSelectedCategory] = useState('전체')
   const [selectedFile, setSelectedFile] = useState(null)
@@ -654,7 +654,7 @@ function AdminDashboardPage() {
               )}
               {unansweredTotal > 0 && (
                 <button type="button" className="admin-todo__row" onClick={() => goToSection('unanswered')}>
-                  <span>못 답한 질문</span>
+                  <span>확인할 질문</span>
                   <strong>{unansweredTotal}개</strong>
                   <ChevronIcon />
                 </button>

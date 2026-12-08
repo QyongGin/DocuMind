@@ -23,7 +23,7 @@ export const ADMIN_SECTIONS = [
     load: () => import('./groups/GroupsSection.jsx'),
   },
   { id: 'prompt', label: '프롬프트', menu: true },
-  { id: 'unanswered', label: '못 답한 질문', menu: true },
+  { id: 'unanswered', label: '확인할 질문', menu: true },
   {
     id: 'guide',
     label: '안내',

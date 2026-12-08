@@ -26,6 +26,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 질의응답 비즈니스 로직.
@@ -38,6 +40,8 @@ import java.util.Optional;
 public class ChatService {
 
     private static final int SESSION_TITLE_MAX_LENGTH = 50;
+    // 싫어요 점수(ChatFeedback.score). 관리자 '확인할 질문' 목록이 센다
+    private static final Byte DISLIKE_SCORE = -1;
 
     private final ChatSessionRepository chatSessionRepository;
     private final ChatMessageRepository chatMessageRepository;
@@ -349,19 +353,28 @@ public class ChatService {
     }
 
     /**
-     * 관리자 '못 답한 질문' 목록(거절 문장만 나간 답의 질문)을 최근 것부터 한 쪽씩 조회한다(ADR-0052 결정 5).
+     * 관리자 '확인할 질문' 목록(거절 문장만 나간 답과 싫어요를 받은 답의 질문)을 최근 것부터 한 쪽씩 조회한다(ADR-0052 결정 5).
      *
-     * @param page 쪽 번호(0부터)
-     * @param size 쪽 크기
-     * @return 질문, 질문 시각, 개발자 정보를 열 답 ID
+     * @param reason 거를 까닭. all은 둘 다, refused는 거절만, disliked는 싫어요만
+     * @param page   쪽 번호(0부터)
+     * @param size   쪽 크기
+     * @return 질문, 질문 시각, 까닭, 개발자 정보를 열 답 ID
      */
     @Transactional(readOnly = true)
-    public UnansweredQuestionsResponse getUnansweredQuestions(int page, int size) {
-        Page<ChatMessage> messages = chatMessageRepository.findByRefusedTrue(
+    public UnansweredQuestionsResponse getUnansweredQuestions(String reason, int page, int size) {
+        Page<ChatMessage> messages = chatMessageRepository.findToCheck(
+                !"disliked".equals(reason), !"refused".equals(reason), DISLIKE_SCORE,
                 PageRequest.of(page, size, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
+        // 이 쪽의 답 가운데 싫어요를 받은 답. 거절이면서 싫어요도 받은 답은 까닭이 둘이다
+        Set<Long> dislikedIds = chatFeedbackRepository
+                .findByChatMessageIdIn(messages.stream().map(ChatMessage::getId).toList()).stream()
+                .filter(feedback -> DISLIKE_SCORE.equals(feedback.getScore()))
+                .map(feedback -> feedback.getChatMessage().getId())
+                .collect(Collectors.toSet());
         List<UnansweredQuestionsResponse.Item> items = messages.stream()
                 .map(message -> new UnansweredQuestionsResponse.Item(
-                        message.getId(), message.getQuestion(), message.getCreatedAt()))
+                        message.getId(), message.getQuestion(), message.getCreatedAt(),
+                        message.isRefused(), dislikedIds.contains(message.getId())))
                 .toList();
         return new UnansweredQuestionsResponse(items, messages.getTotalElements(), page, size);
     }

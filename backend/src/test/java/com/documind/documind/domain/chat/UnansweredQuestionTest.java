@@ -30,8 +30,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 못 답한 질문(ADR-0052 결정 5): 거절 문장만 나간 답을 표시하고, 관리자가 최근 것부터 한 쪽씩 본다.
- * 일부만 없는 답과 답한 질문은 넣지 않는다. 데이터는 지어낸 학교(가나대학)다.
+ * 확인할 질문(ADR-0052 결정 5): 거절 문장만 나간 답과 싫어요를 받은 답을 관리자가 최근 것부터 한 쪽씩 본다.
+ * 일부만 없는 답과 싫어요가 없는 답한 질문은 넣지 않는다. 데이터는 지어낸 학교(가나대학)다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -52,6 +52,9 @@ class UnansweredQuestionTest {
 
     @Autowired
     private ChatMessageRepository chatMessageRepository;
+
+    @Autowired
+    private ChatFeedbackRepository chatFeedbackRepository;
 
     @Autowired
     private UserRepository userRepository;
@@ -75,6 +78,7 @@ class UnansweredQuestionTest {
 
     @AfterEach
     void tearDown() {
+        chatFeedbackRepository.deleteAll();
         chatMessageRepository.deleteAll();
         chatSessionRepository.deleteAll();
         userRepository.deleteAll();
@@ -93,6 +97,43 @@ class UnansweredQuestionTest {
                         .header("Authorization", adminBearer()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].question", is("가나대학 기숙사 비용은요?")));
+    }
+
+    @Test
+    @DisplayName("확인할 질문 - 싫어요를 받은 답도 넣고 까닭을 함께 돌려주며, 좋아요를 받은 답은 넣지 않는다")
+    void unanswered_includesDislikedAnswersWithReasons() throws Exception {
+        feedback("가나대학 휴학 신청은 언제까지예요?", (byte) -1);
+        feedback("가나대학 통학버스 시간과 요금은요?", (byte) 1);
+        feedback("가나대학 졸업 유예 비용은요?", (byte) -1);
+
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").header("Authorization", adminBearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total", is(3)))
+                .andExpect(jsonPath("$.data.items[0].question", is("가나대학 졸업 유예 비용은요?")))
+                .andExpect(jsonPath("$.data.items[0].refused", is(true)))
+                .andExpect(jsonPath("$.data.items[0].disliked", is(true)))
+                .andExpect(jsonPath("$.data.items[1].question", is("가나대학 휴학 신청은 언제까지예요?")))
+                .andExpect(jsonPath("$.data.items[1].refused", is(false)))
+                .andExpect(jsonPath("$.data.items[1].disliked", is(true)))
+                .andExpect(jsonPath("$.data.items[2].question", is("가나대학 기숙사 비용은요?")))
+                .andExpect(jsonPath("$.data.items[2].disliked", is(false)));
+    }
+
+    @Test
+    @DisplayName("확인할 질문 - reason으로 거절만, 싫어요만 거르고 모르는 값은 400을 반환한다")
+    void unanswered_filtersByReason() throws Exception {
+        feedback("가나대학 휴학 신청은 언제까지예요?", (byte) -1);
+
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").param("reason", "refused")
+                        .header("Authorization", adminBearer()))
+                .andExpect(jsonPath("$.data.total", is(2)));
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").param("reason", "disliked")
+                        .header("Authorization", adminBearer()))
+                .andExpect(jsonPath("$.data.total", is(1)))
+                .andExpect(jsonPath("$.data.items[0].question", is("가나대학 휴학 신청은 언제까지예요?")));
+        mockMvc.perform(get("/api/admin/chat-messages/unanswered").param("reason", "none")
+                        .header("Authorization", adminBearer()))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -115,6 +156,14 @@ class UnansweredQuestionTest {
         ReflectionTestUtils.setField(request, "question", question);
         ReflectionTestUtils.setField(request, "sessionKey", SESSION_KEY);
         chatService.chat(request, null);
+    }
+
+    private void feedback(String question, byte score) {
+        ChatMessage message = chatMessageRepository.findAll().stream()
+                .filter(item -> item.getQuestion().equals(question))
+                .findFirst()
+                .orElseThrow();
+        chatFeedbackRepository.save(ChatFeedback.create(message, score));
     }
 
     private String adminBearer() {
