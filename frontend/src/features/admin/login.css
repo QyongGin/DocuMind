@@ -1,0 +1,201 @@
+/* 로그인 화면 스타일. 색은 styles/tokens.css의 변수만 쓴다.
+   전역 요소 규칙(App.css의 button, input, label, h1)을 이기도록 모든 규칙을 .login-page 아래에 둔다. */
+.login-page {
+  display: grid;
+  place-items: start center;
+  min-height: 100dvh;
+  padding: min(14vh, 120px) 20px 40px;
+  color: var(--ui-ink);
+  background: #ffffff;
+  color-scheme: light;
+  font-family: var(--ui-font);
+  font-size: 16px;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+
+.login-page ::selection {
+  background: var(--ui-blue-soft);
+}
+
+.login-page :is(button, a, input):focus-visible {
+  outline: 2px solid var(--ui-blue);
+  outline-offset: 2px;
+}
+
+.login-box {
+  width: 100%;
+  max-width: 400px;
+}
+
+.login-brand {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  border-radius: 10px;
+}
+
+.login-brand img {
+  display: block;
+  width: auto;
+  height: 32px;
+}
+
+.login-page h1 {
+  margin: 20px 0 24px;
+  color: var(--ui-ink);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.login-types {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--ui-g2);
+}
+
+.login-page .login-type {
+  min-width: 0;
+  height: 40px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  color: var(--ui-sub);
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.login-page .login-type:hover:not(:disabled) {
+  background: none;
+  color: var(--ui-ink);
+}
+
+.login-page .login-type--active,
+.login-page .login-type--active:hover:not(:disabled) {
+  color: var(--ui-ink);
+  background: #ffffff;
+}
+
+.login-form {
+  display: grid;
+  margin-top: 24px;
+}
+
+.login-page .login-form label {
+  display: block;
+  margin: 0 0 6px;
+  color: var(--ui-sub);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.login-page .login-form input {
+  width: 100%;
+  height: 52px;
+  margin-bottom: 16px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--ui-ink);
+  background: var(--ui-g2);
+  font: inherit;
+  font-size: 16px;
+  caret-color: var(--ui-blue);
+  transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.login-page .login-form input:focus {
+  outline: none;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 2px var(--ui-blue);
+}
+
+.login-page .login-form input:disabled {
+  color: var(--ui-mute);
+}
+
+.login-message {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--ui-sub);
+  background: var(--ui-g1);
+  font-size: 15px;
+}
+
+.login-message--error {
+  color: var(--ui-danger);
+  background: var(--ui-danger-soft);
+}
+
+.login-page .login-submit {
+  width: 100%;
+  height: 52px;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  color: #ffffff;
+  background: var(--ui-blue);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.login-page .login-submit:hover:not(:disabled) {
+  background: var(--ui-blue-strong);
+}
+
+.login-page .login-submit:active {
+  transform: none;
+}
+
+.login-page .login-submit:disabled {
+  color: var(--ui-faint);
+  background: var(--ui-g3);
+  opacity: 1;
+  cursor: default;
+}
+
+.login-hint {
+  margin: 28px 0 4px;
+  color: var(--ui-mute);
+  font-size: 15px;
+}
+
+.login-back {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  color: var(--ui-blue);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.login-back:hover {
+  color: var(--ui-blue-strong);
+}
+
+@media (max-width: 640px) {
+  .login-page {
+    padding-top: 56px;
+  }
+
+  .login-page h1 {
+    font-size: 26px;
+  }
+}
