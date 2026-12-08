@@ -3,6 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_opendataloader_pdf import OpenDataLoaderPDFLoader
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.documents import Document
 from langchain_ollama import OllamaLLM
 from ollama import Client
@@ -8441,11 +8442,14 @@ def _eval_runtime_settings() -> dict:
     }
 
 
-def _answer_trace(prompt: str | None, metrics: dict, **generation_seconds: float | None) -> dict:
+def _answer_trace(prompt: str | None, metrics: dict, generation_info: dict | None = None,
+                  **generation_seconds: float | None) -> dict:
     """처리 기록(ADR-0052): 백엔드가 답마다 저장해 관리자 개발자 모드에서 보고 30일 뒤 지운다.
 
     프롬프트(근거 블록 포함), 단계별 걸린 초, 근거 후보별 검색 점수, 재순위 사용 여부, 모델 설정을 담는다.
     generation_seconds는 생성 쪽 초다: first_token(요청부터 첫 글자까지), generation(생성 시작부터 끝까지), total.
+    generation_info는 Ollama 마지막 응답의 종료 이유와 토큰 수다(#404). done_reason이 length면 출력 상한(num_predict)에 걸려
+    답이 끊긴 것이고, 백엔드가 이 값으로 끊긴 답을 표시한다. 답을 만들지 않았으면 없다.
     """
     seconds = {
         "embedding": metrics.get("embedding_elapsed"),
@@ -8464,6 +8468,7 @@ def _answer_trace(prompt: str | None, metrics: dict, **generation_seconds: float
         "rerank": metrics.get("rerank"),
         **({"edition_dedup": metrics["edition_dedup"]} if "edition_dedup" in metrics else {}),
         "model": _model_settings(),
+        **({"generation": generation_info} if generation_info else {}),
         # 표 블록이 켜졌을 때만: A.X 토크나이저로 센 프롬프트 토큰 수(#274)
         **({"prompt_tokens": metrics["prompt_tokens"]} if "prompt_tokens" in metrics else {}),
     }
@@ -8481,7 +8486,25 @@ async def _generate_answer(prompt: str, with_generation_info: bool) -> tuple[str
     result = await llm.agenerate([prompt])
     generation = result.generations[0][0]
     info = generation.generation_info or {}
-    return generation.text, {key: info.get(key) for key in ("done_reason", "eval_count", "prompt_eval_count")}
+    return generation.text, _generation_info(info)
+
+
+def _generation_info(info: dict | None) -> dict:
+    """Ollama 마지막 응답에서 종료 이유와 토큰 수만 고른다. 평가 기록과 처리 기록이 같은 칸을 쓴다."""
+    info = info or {}
+    return {key: info.get(key) for key in ("done_reason", "eval_count", "prompt_eval_count")}
+
+
+class _GenerationInfoCapture(AsyncCallbackHandler):
+    """스트리밍이 끝날 때 Ollama 마지막 응답을 받아 둔다(#404). astream은 글만 흘리므로 종료 이유는 콜백으로 받는다."""
+
+    def __init__(self) -> None:
+        self.info: dict | None = None
+
+    async def on_llm_end(self, response, **kwargs) -> None:
+        generations = response.generations
+        if generations and generations[0]:
+            self.info = _generation_info(generations[0][0].generation_info)
 
 
 def _check_pinned_chunks(request: QueryRequest) -> None:
@@ -8534,7 +8557,8 @@ async def query_document(request: QueryRequest):
 
     # async 핸들러에서 ainvoke()로 이벤트 루프 블로킹 방지
     llm_start = time.perf_counter()
-    answer, generation = await _generate_answer(prompt, eval_stages is not None)
+    # 처리 기록에도 종료 이유를 남긴다(#404). 둘 다 안 켠 요청은 그 전처럼 ainvoke로 부른다
+    answer, generation = await _generate_answer(prompt, eval_stages is not None or request.include_trace)
     llm_elapsed = time.perf_counter() - llm_start
     logger.info(
         "[query] top_k=%s sources=%s context_chars=%s prompt_chars=%s prepare=%.2fs llm=%.2fs total=%.2fs",
@@ -8549,9 +8573,9 @@ async def query_document(request: QueryRequest):
 
     response = {"answer": answer, "sources": sources, **_table_candidate_fields(query_metrics)}
     if request.include_trace:
-        response["trace"] = _answer_trace(prompt, query_metrics, generation=llm_elapsed,
+        response["trace"] = _answer_trace(prompt, query_metrics, generation, generation=llm_elapsed,
                                           total=time.perf_counter() - query_start)
-    return _eval_response(response, eval_stages, "llm", generation)
+    return _eval_response(response, eval_stages, "llm", generation if eval_stages is not None else None)
 
 
 @app.post("/query/stream")
@@ -8591,8 +8615,11 @@ async def query_stream(request: QueryRequest):
         llm_first_token_elapsed = None
         chunk_count = 0
         llm_start = time.perf_counter()
+        capture = _GenerationInfoCapture()
         try:
-            async for chunk in llm.astream(prompt):
+            # 처리 기록을 안 받는 요청은 그 전과 똑같이 부른다
+            stream_options = {"config": {"callbacks": [capture]}} if request.include_trace else {}
+            async for chunk in llm.astream(prompt, **stream_options):
                 if chunk:
                     if first_token_elapsed is None:
                         first_token_elapsed = time.perf_counter() - stream_start
@@ -8624,7 +8651,7 @@ async def query_stream(request: QueryRequest):
             # 정상 완료 시 출처 포함 done 이벤트 전송
             done = {"done": True, "sources": sources, **_table_candidate_fields(query_metrics)}
             if request.include_trace:
-                done["trace"] = _answer_trace(prompt, query_metrics, first_token=first_token_elapsed,
+                done["trace"] = _answer_trace(prompt, query_metrics, capture.info, first_token=first_token_elapsed,
                                               generation=time.perf_counter() - llm_start,
                                               total=time.perf_counter() - stream_start)
             yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
