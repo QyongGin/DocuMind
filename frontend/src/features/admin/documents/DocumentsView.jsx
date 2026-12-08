@@ -134,7 +134,6 @@ export function DocumentsView({
     <section className="admin-view admin-documents" aria-labelledby="admin-documents-title">
       <div className="admin-section__header">
         <div>
-          <p>Documents</p>
           <h1 id="admin-documents-title">문서 관리</h1>
         </div>
       </div>

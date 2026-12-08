@@ -17,19 +17,19 @@
   min-width: 0;
   min-height: 40px;
   padding: 8px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: 9999px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   color: var(--ink);
-  background: #ffffff;
-  font-size: 14px;
-  font-weight: 560;
+  background: var(--ui-g2);
+  font-size: 15px;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .doc-button:hover:not(:disabled) {
-  border-color: var(--action-blue);
-  color: var(--action-blue);
+  color: var(--ui-ink);
+  background: var(--ui-g3);
 }
 
 .doc-button:disabled {
@@ -49,13 +49,14 @@
 }
 
 .doc-button--line {
-  border-color: var(--danger);
+  border-color: transparent;
+  background: var(--ui-danger-soft);
   color: var(--danger);
 }
 
 .doc-button--danger {
-  color: #b42318;
-  border-color: #f1d3d0;
+  color: var(--ui-danger);
+  border-color: transparent;
 }
 
 /* doc-1 맨 위 할 일 */
@@ -97,18 +98,18 @@
 .doc-chip {
   min-height: 40px;
   padding: 8px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: 9999px;
-  color: var(--ink-muted);
-  background: #ffffff;
-  font-size: 14px;
-  font-weight: 560;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--ui-sub);
+  background: var(--ui-g2);
+  font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .doc-chip--active {
-  border-color: var(--action-blue);
-  color: var(--action-blue);
+  border-color: transparent;
+  color: var(--ui-blue-strong);
   background: var(--action-blue-soft);
 }
 
@@ -121,7 +122,7 @@
   color: var(--ink);
   background: #ffffff;
   font: inherit;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .doc-filters__inputs input.doc-input {
@@ -169,7 +170,7 @@
   gap: 4px 12px;
   min-width: 0;
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .doc-row__status {
@@ -199,7 +200,7 @@
 .doc-row__error {
   margin: 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -211,7 +212,7 @@
   gap: 10px;
   justify-self: start;
   color: var(--danger);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 700;
 }
 

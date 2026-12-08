@@ -76,18 +76,18 @@
 .sheet-button {
   min-height: 40px;
   padding: 8px 16px;
-  border: 1px solid var(--hairline);
-  border-radius: 9999px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   color: var(--ink);
-  background: #ffffff;
-  font-size: 14px;
-  font-weight: 560;
+  background: var(--ui-g2);
+  font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .sheet-button:hover:not(:disabled) {
-  border-color: var(--action-blue);
-  color: var(--action-blue);
+  color: var(--ui-ink);
+  background: var(--ui-g3);
 }
 
 .sheet-button:disabled {
@@ -134,9 +134,9 @@
   margin: 0 0 16px;
   padding: 12px 14px;
   border-radius: 10px;
-  color: #92400e;
-  background: #fff7e6;
-  font-size: 14px;
+  color: var(--ui-warn);
+  background: var(--ui-warn-soft);
+  font-size: 15px;
   list-style: none;
 }
 
@@ -161,7 +161,7 @@
   min-width: 0;
   padding: 8px 0;
   border-bottom: 1px solid var(--hairline-soft);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .preview-tables strong {
@@ -178,7 +178,7 @@
 .preview-none {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .preview-actions {
@@ -193,7 +193,7 @@
 .preview-lost {
   margin-right: auto;
   color: var(--danger);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -203,7 +203,7 @@
   gap: 6px;
   margin: 8px 0 14px;
   color: var(--ink);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -227,7 +227,7 @@
 .sheet-hint {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
 }
 
@@ -258,7 +258,7 @@
   margin-bottom: 4px;
   padding: 0;
   color: var(--ink);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 

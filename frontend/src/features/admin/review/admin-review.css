@@ -24,7 +24,7 @@
 .rev-muted {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
@@ -37,7 +37,7 @@
 .rev-error {
   margin: 0;
   color: var(--danger);
-  font-size: 14px;
+  font-size: 15px;
   overflow-wrap: anywhere;
 }
 
@@ -58,19 +58,19 @@
   justify-content: center;
   min-height: 40px;
   padding: 8px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  border-radius: 10px;
   color: var(--ink);
-  background: #ffffff;
-  font-size: 14px;
-  font-weight: 560;
+  background: var(--ui-g2);
+  font-size: 15px;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .rev-button:hover:not(:disabled) {
-  border-color: var(--action-blue);
-  color: var(--action-blue);
+  color: var(--ui-ink);
+  background: var(--ui-g3);
 }
 
 .rev-button:disabled {
@@ -89,9 +89,9 @@
   background: var(--action-blue-strong);
 }
 
-.rev-button--danger {
-  border-color: var(--danger);
-  color: var(--danger);
+.rev-button--danger,
+.rev-button--danger:hover:not(:disabled) {
+  color: var(--ui-danger);
 }
 
 .rev-actions {
@@ -146,11 +146,11 @@
   border-radius: var(--radius-sm);
   color: var(--ink);
   background: var(--action-blue-soft);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .rev-alert {
-  background: #fdf0ef;
+  background: var(--ui-danger-soft);
 }
 
 .rev-alert > span,
@@ -173,6 +173,7 @@
   padding: 8px 6px;
   border: 0;
   border-bottom: 2px solid transparent;
+  border-radius: 0;
   color: var(--ink-muted);
   background: transparent;
   font-size: 15px;
@@ -181,9 +182,9 @@
 }
 
 .rev-tabs__tab--on {
-  border-bottom-color: var(--action-blue);
-  color: var(--action-blue);
-  font-weight: 650;
+  border-bottom-color: var(--ui-ink);
+  color: var(--ui-ink);
+  font-weight: 700;
 }
 
 .rev-tab {
@@ -266,22 +267,23 @@
 .rev-chip {
   min-height: 40px;
   padding: 6px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill);
-  color: var(--ink);
-  background: #ffffff;
-  font-size: 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--ui-sub);
+  background: var(--ui-g2);
+  font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .rev-chip span {
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .rev-chip--on {
-  border-color: var(--action-blue);
-  color: var(--action-blue);
+  border-color: transparent;
+  color: var(--ui-blue-strong);
   background: var(--action-blue-soft);
   font-weight: 650;
 }
@@ -341,7 +343,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .rev-signal {
@@ -358,7 +360,7 @@
   align-items: center;
   min-height: 32px;
   color: var(--action-blue);
-  font-size: 13px;
+  font-size: 14px;
   cursor: pointer;
 }
 
@@ -371,7 +373,7 @@
   margin: 4px 0 0;
   padding-left: 18px;
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -454,7 +456,7 @@ summary.rev-check-item__head {
   gap: 8px;
   padding: 10px 4px 12px 16px;
   border-top: 1px solid var(--hairline-soft);
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .rev-block > .rev-button + .rev-muted,
@@ -517,7 +519,7 @@ summary.rev-check-item__head {
   border: 0;
   color: var(--action-blue);
   background: transparent;
-  font-size: 14px;
+  font-size: 15px;
   cursor: pointer;
 }
 
@@ -599,7 +601,7 @@ summary.rev-check-item__head {
 .rev-note-part__label {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -610,7 +612,7 @@ summary.rev-check-item__head {
   border-radius: var(--radius-sm);
   background: var(--page);
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .rev-lines {
@@ -688,7 +690,7 @@ button.rev-line-row__text:hover {
   grid-column: 2;
   padding: 0 10px 6px;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* 손잡이: 줄 왼쪽 24px 폭, 누르는 영역은 줄 높이 */

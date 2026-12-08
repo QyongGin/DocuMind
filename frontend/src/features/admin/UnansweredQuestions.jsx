@@ -47,7 +47,6 @@ export function UnansweredQuestions() {
     <section className="admin-view" aria-labelledby="admin-unanswered-title">
       <div className="admin-section__header">
         <div>
-          <p>Unanswered</p>
           <h1 id="admin-unanswered-title">못 답한 질문 {total}개</h1>
         </div>
         <button type="button" className="admin-ghost-button" onClick={() => loadPage(0)} disabled={isLoading}>

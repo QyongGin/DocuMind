@@ -10,6 +10,7 @@ import {
   uploadDocument,
 } from '../../services/documentApi.js'
 import { getFeedbackStats } from '../../services/feedbackStatsApi.js'
+import { getUnansweredQuestions } from '../../services/chatAdminApi.js'
 import { syncIndex } from '../../services/adminChecksApi.js'
 import { createReviewCandidates, getDocumentReview } from '../../services/adminReviewApi.js'
 import { getPromptConfig, updatePromptConfig } from '../../services/promptApi.js'
@@ -18,6 +19,7 @@ import inqSymbolUrl from '../../images/inq-symbol.png'
 import { UnansweredQuestions } from './UnansweredQuestions.jsx'
 import { buildSectionQuery, findSection, menuSections, readSectionQuery } from './adminSections.js'
 import { DocumentsView } from './documents/DocumentsView.jsx'
+import { countPendingDocuments } from './documents/documentStatus.js'
 import { EMPTY_UPLOAD_SOURCE, hasUploadExtension, UPLOAD_FORMAT_LABEL } from './documents/uploadFiles.js'
 import { FirstVisitGuide } from './guide/FirstVisitGuide.jsx'
 
@@ -88,6 +90,15 @@ function formatPercent(rate) {
   return `${Math.round(percent)}%`
 }
 
+// 「할 일」 줄 끝의 이동 표시
+function ChevronIcon() {
+  return (
+    <svg className="admin-todo__chevron" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 function AdminDashboardPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -103,6 +114,8 @@ function AdminDashboardPage() {
     negativeCount: 0,
     positiveRate: 0,
   })
+  // 대시보드 「할 일」에 보일 못 답한 질문 수. 조회에 실패하면 null로 두고 그 줄을 보이지 않는다
+  const [unansweredTotal, setUnansweredTotal] = useState(null)
   const [selectedCategory, setSelectedCategory] = useState('전체')
   const [selectedFile, setSelectedFile] = useState(null)
   const [selectedUploadCategoryId, setSelectedUploadCategoryId] = useState('')
@@ -146,6 +159,7 @@ function AdminDashboardPage() {
   const activeSectionEntry = findSection(activeSection)
   const LoadedSection = activeSectionEntry?.load ? lazySection(activeSectionEntry) : null
 
+  const pendingCount = countPendingDocuments(documents)
   const totalChunks = documents.reduce((sum, document) => sum + (document.chunkCount ?? 0), 0)
   const isPromptDirty = systemPrompt !== (promptConfig?.systemPrompt ?? '')
   const uploadProgressCeiling = resolveUploadProgressCeiling(uploadProgress)
@@ -202,6 +216,25 @@ function AdminDashboardPage() {
     }
   }
 
+  const loadUnansweredTotal = async () => {
+    try {
+      const result = await getUnansweredQuestions({ page: 0, size: 1 })
+      setUnansweredTotal(typeof result?.total === 'number' ? result.total : null)
+    } catch {
+      setUnansweredTotal(null)
+    }
+  }
+
+  const refreshDashboard = () => {
+    loadDashboard()
+    loadUnansweredTotal()
+  }
+
+  const openPendingDocuments = () => {
+    setDocumentFilter('pending')
+    goToSection('documents')
+  }
+
   const loadPromptConfig = async () => {
     setIsPromptLoading(true)
     setPromptErrorMessage('')
@@ -219,6 +252,7 @@ function AdminDashboardPage() {
 
   useEffect(() => {
     loadDashboard()
+    loadUnansweredTotal()
     loadPromptConfig()
   }, [])
 
@@ -602,13 +636,33 @@ function AdminDashboardPage() {
           <section className="admin-view" aria-labelledby="admin-dashboard-title">
             <header className="admin-hero">
               <div>
-                <p>Admin Console</p>
-                <h1 id="admin-dashboard-title">관리자 대시보드</h1>
+                <h1 id="admin-dashboard-title">대시보드</h1>
               </div>
-              <button type="button" className="admin-ghost-button" onClick={loadDashboard} disabled={isLoading}>
+              <button type="button" className="admin-ghost-button" onClick={refreshDashboard} disabled={isLoading}>
                 새로고침
               </button>
             </header>
+
+            <section className="admin-todo" aria-labelledby="admin-todo-title">
+              <h2 id="admin-todo-title">할 일</h2>
+              {pendingCount > 0 && (
+                <button type="button" className="admin-todo__row" onClick={openPendingDocuments}>
+                  <span>검토 대기 문서</span>
+                  <strong>{pendingCount}건</strong>
+                  <ChevronIcon />
+                </button>
+              )}
+              {unansweredTotal > 0 && (
+                <button type="button" className="admin-todo__row" onClick={() => goToSection('unanswered')}>
+                  <span>못 답한 질문</span>
+                  <strong>{unansweredTotal}개</strong>
+                  <ChevronIcon />
+                </button>
+              )}
+              {!isLoading && pendingCount === 0 && !(unansweredTotal > 0) && (
+                <p className="admin-todo__empty">지금 할 일이 없어요.</p>
+              )}
+            </section>
 
             <section className="admin-metrics" aria-label="시스템 요약">
               <article>
@@ -720,7 +774,6 @@ function AdminDashboardPage() {
           <section className="admin-view" aria-labelledby="admin-prompt-title">
             <div className="admin-section__header">
               <div>
-                <p>Prompt</p>
                 <h1 id="admin-prompt-title">답변 정책</h1>
               </div>
             </div>
@@ -825,8 +878,7 @@ function AdminDashboardPage() {
             aria-modal="true"
             aria-labelledby="admin-delete-title"
           >
-            <p>문서 삭제</p>
-            <h2 id="admin-delete-title">정말 삭제할까요?</h2>
+            <h2 id="admin-delete-title">문서를 삭제할까요?</h2>
             <span>{deleteTarget.originalName}</span>
             {isUploading && <small className="admin-modal__hint">업로드 중에는 삭제할 수 없습니다.</small>}
             <div className="admin-modal__actions">
@@ -856,7 +908,6 @@ function AdminDashboardPage() {
           >
             <div className="admin-modal__header">
               <div>
-                <p>Document Chunks</p>
                 <h2 id="admin-chunks-title">{selectedDocument.originalName}</h2>
               </div>
               <button type="button" className="admin-text-button" onClick={() => setSelectedDocument(null)}>
@@ -873,7 +924,7 @@ function AdminDashboardPage() {
                 documentChunks.map((chunk) => (
                   <article key={chunk.id || chunk.chunkIndex} className="chunk-card">
                     <header>
-                      <strong>Chunk {chunk.chunkIndex + 1}</strong>
+                      <strong>청크 {chunk.chunkIndex + 1}</strong>
                       <span>{chunk.id}</span>
                     </header>
                     <p>{chunk.content}</p>
