@@ -1,8 +1,9 @@
 // 표 하나의 주석 편집 덩어리(명세 9-3-2절 note-2). 그리기만 한다: 바뀐 선택을 onChange로 올린다.
-// 줄을 누르면 고르고 풀고, 칠해진 범위의 위아래 손잡이를 끌어(마우스, 터치) 첫 줄과 끝 줄을 옮긴다.
+// 줄을 누르면 고르고 풀고, 마우스로 줄 위를 끌면 지나간 줄을 한 번에 고르거나 푼다.
+// 칠해진 범위의 위아래 손잡이를 끌어(마우스, 터치) 첫 줄과 끝 줄을 옮긴다.
 // 손잡이에 초점을 두고 위아래 화살표 키로도 한 줄씩 옮긴다. 글자를 새로 써넣는 입력은 없다.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { moveHandle, rangesOf, toggleLine } from './noteRanges.js'
+import { dragLines, moveHandle, rangesOf, toggleLine } from './noteRanges.js'
 
 const noop = () => {}
 
@@ -45,14 +46,13 @@ function LineList({ kind, lines, selected, editable, onChange }) {
   const stopDrag = useRef(() => {})
   useEffect(() => () => stopDrag.current(), [])
 
-  const startDrag = (event, range, edge) => {
-    if (event.button != null && event.button !== 0) return
-    event.preventDefault()
-    const drag = { range, edge, base: selected, pointerId: event.pointerId, lineNumbers }
+  // 끌기 하나를 window에 건다. next(n)은 포인터가 n번 줄 위에 있을 때의 선택을 돌려준다
+  const trackPointer = (event, next) => {
+    const drag = { pointerId: event.pointerId }
     const follow = (moveEvent) => {
       if (moveEvent.pointerId !== drag.pointerId) return
       const n = lineAt(moveEvent.clientX, moveEvent.clientY)
-      if (n != null) onChangeRef.current(moveHandle(drag.base, drag.range, drag.edge, n, drag.lineNumbers))
+      if (n != null) onChangeRef.current(next(n))
     }
     const finish = (upEvent) => {
       if (upEvent.pointerId !== drag.pointerId) return
@@ -70,6 +70,37 @@ function LineList({ kind, lines, selected, editable, onChange }) {
       window.removeEventListener('pointercancel', finish)
       stopDrag.current = () => {}
     }
+  }
+
+  const startDrag = (event, range, edge) => {
+    if (event.button != null && event.button !== 0) return
+    event.preventDefault()
+    const base = selected
+    trackPointer(event, (n) => moveHandle(base, range, edge, n, lineNumbers))
+  }
+
+  // 마우스로 줄을 누른 채 끌면 지나간 줄을 한 번에 고르거나 푼다. 누르고 바로 떼면 그 줄 하나만 바뀐다.
+  // 터치는 끌면 화면이 밀려야 하므로 누르기(click)만 받는다
+  const draggedByMouse = useRef(false)
+  const startLineDrag = (event, n) => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.focus()
+    draggedByMouse.current = true
+    // 다른 줄에서 떼면 click이 오지 않는다. 그때도 표시를 지워 다음 키보드 누르기가 먹게 한다
+    window.addEventListener('pointerup', () => setTimeout(() => { draggedByMouse.current = false }, 0), { once: true })
+    const base = selected
+    onChange(dragLines(base, n, n, lineNumbers))
+    trackPointer(event, (toN) => dragLines(base, n, toN, lineNumbers))
+  }
+
+  // 마우스 끌기가 이미 바꿨으면 뒤따르는 click은 넘긴다. 키보드와 터치의 click은 한 줄을 바꾼다
+  const clickLine = (n) => {
+    if (draggedByMouse.current) {
+      draggedByMouse.current = false
+      return
+    }
+    onChange(toggleLine(selected, n))
   }
 
   const stepHandle = (event, range, edge) => {
@@ -125,7 +156,8 @@ function LineList({ kind, lines, selected, editable, onChange }) {
                   type="button"
                   className="rev-line-row__text"
                   aria-pressed={isOn}
-                  onClick={() => onChange(toggleLine(selected, line.n))}
+                  onPointerDown={(event) => startLineDrag(event, line.n)}
+                  onClick={() => clickLine(line.n)}
                 >
                   {line.text}
                 </button>
