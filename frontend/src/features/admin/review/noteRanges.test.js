@@ -5,6 +5,7 @@ import {
   buildNotesDraft,
   clearTable,
   countInheritChanges,
+  dragLines,
   moveHandle,
   notesFromTables,
   rangesOf,
@@ -128,4 +129,23 @@ test('초안 JSON: 표 번호 순, 줄 번호는 중복 없이 오름차순, 없
   })
   assert.deepEqual(Object.keys(draft.tables), ['1', '2'])
   assert.equal(JSON.stringify(buildNotesDraft(notes, tables)), JSON.stringify(draft))
+})
+
+test('꺼진 줄에서 끌면 지나간 줄이 모두 들어가고, 되돌아오면 줄어든다', () => {
+  const lineNumbers = [1, 2, 3, 4, 5, 6]
+  assert.deepEqual(dragLines([6], 2, 2, lineNumbers), [2, 6])
+  assert.deepEqual(dragLines([6], 2, 4, lineNumbers), [2, 3, 4, 6])
+  assert.deepEqual(dragLines([6], 2, 3, lineNumbers), [2, 3, 6])
+  // 위로 끌어도 같다
+  assert.deepEqual(dragLines([6], 4, 1, lineNumbers), [1, 2, 3, 4, 6])
+})
+
+test('켜진 줄에서 끌면 지나간 줄이 모두 빠지고, 지나가지 않은 줄은 남는다', () => {
+  const lineNumbers = [1, 2, 3, 4, 5, 6]
+  assert.deepEqual(dragLines([1, 2, 3, 4, 6], 2, 2, lineNumbers), [1, 3, 4, 6])
+  assert.deepEqual(dragLines([1, 2, 3, 4, 6], 2, 4, lineNumbers), [1, 6])
+})
+
+test('끌기는 그 영역에 있는 줄 번호만 넣는다', () => {
+  assert.deepEqual(dragLines([], 3, 9, [3, 5, 9]), [3, 5, 9])
 })

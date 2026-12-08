@@ -38,6 +38,18 @@ export function moveHandle(selected, range, edge, toN, lineNumbers) {
   return sortedUnique([...others, ...block])
 }
 
+// 줄 위를 끌어 고르기: 누른 줄(fromN)에서 지금 줄(toN)까지를 한 번에 넣거나 뺀다.
+// 누른 줄이 꺼져 있었으면 넣고, 켜져 있었으면 뺀다. base는 누른 순간의 선택이라 되돌아오면 줄어든다
+export function dragLines(base, fromN, toN, lineNumbers) {
+  const low = Math.min(fromN, toN)
+  const high = Math.max(fromN, toN)
+  const block = lineNumbers.filter((n) => n >= low && n <= high)
+  if (base.includes(fromN)) {
+    return base.filter((n) => !block.includes(n))
+  }
+  return sortedUnique([...base, ...block])
+}
+
 // 「주석 없음」: 그 표의 앞뒤 선택을 모두 푼다
 export function clearTable() {
   return { after: [], before: [] }
